@@ -1,3 +1,4 @@
+
 package com.infraxen.cloud.controller;
 
 import com.infraxen.cloud.dto.CloudConnectionResponse;
@@ -7,14 +8,15 @@ import com.infraxen.user.entity.User;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+
 import java.util.List;
+import java.util.UUID;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import org.springframework.web.server.ResponseStatusException;
-
-import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/organizations/{organizationId}/cloud-connections")
@@ -59,6 +61,26 @@ public class CloudConnectionController {
         return cloudConnectionService.getConnections(
                 authenticatedUser.getId(),
                 organizationId
+        );
+    }
+
+    @PostMapping("/{connectionId}/verify")
+    public CloudConnectionResponse verifyConnection(
+            @AuthenticationPrincipal User authenticatedUser,
+            @PathVariable UUID organizationId,
+            @PathVariable UUID connectionId) {
+
+        if (authenticatedUser == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Authentication is required"
+            );
+        }
+
+        return cloudConnectionService.verifyConnection(
+                authenticatedUser.getId(),
+                organizationId,
+                connectionId
         );
     }
 }
