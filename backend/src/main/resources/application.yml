@@ -4,7 +4,7 @@ spring:
     name: infraxen-api
 
   datasource:
-    url: jdbc:postgresql://localhost:5433/infraxen
+    url: jdbc:postgresql://localhost:5433/infraxen?options=-c%20TimeZone%3DUTC
     username: ${POSTGRES_USER:infraxen_user}
     password: ${POSTGRES_PASSWORD:InfraXenLocalDB_2026}
     driver-class-name: org.postgresql.Driver
