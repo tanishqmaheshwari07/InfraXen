@@ -82,4 +82,16 @@ public class CloudConnection {
     protected void onUpdate() {
         updatedAt = OffsetDateTime.now();
     }
+
+    @Column(name = "last_sync_attempt_at")
+    private OffsetDateTime lastSyncAttemptAt;
+
+    @Column(name = "last_successful_sync_at")
+    private OffsetDateTime lastSuccessfulSyncAt;
+
+    @Column(name = "sync_status", nullable = false, length = 30)
+    private String syncStatus = "NEVER_SYNCED";
+
+    @Column(name = "sync_error", length = 500)
+    private String syncError;
 }

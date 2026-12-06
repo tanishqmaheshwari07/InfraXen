@@ -1,0 +1,30 @@
+package com.infraxen.cloud.service;
+
+import com.infraxen.cloud.dto.CloudResourceResponse;
+import com.infraxen.cloud.dto.PagedResponse;
+
+import java.util.UUID;
+
+public interface CloudInventoryService {
+
+    PagedResponse<CloudResourceResponse> getOrganizationInventory(
+            UUID userId,
+            UUID organizationId,
+            String resourceType,
+            String region,
+            UUID cloudConnectionId,
+            String provider,
+            String lifecycleStatus,
+            Boolean staleOnly,
+            int page,
+            int size,
+            String sortBy,
+            String direction
+    );
+
+    CloudResourceResponse getResourceDetails(
+            UUID userId,
+            UUID organizationId,
+            UUID resourceId
+    );
+}

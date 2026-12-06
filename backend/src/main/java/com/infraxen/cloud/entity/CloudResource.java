@@ -57,6 +57,15 @@ public class CloudResource {
     @Column(length = 50)
     private String status;
 
+    @Column(name = "lifecycle_status", nullable = false, length = 20)
+    private String lifecycleStatus = "ACTIVE";
+
+    @Column(name = "last_seen_at")
+    private OffsetDateTime lastSeenAt;
+
+    @Column(name = "last_sync_run_id")
+    private UUID lastSyncRunId;
+
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(nullable = false, columnDefinition = "jsonb")
     private Map<String, Object> details = Map.of();
@@ -75,6 +84,8 @@ public class CloudResource {
         OffsetDateTime now = OffsetDateTime.now();
 
         if (discoveredAt == null) discoveredAt = now;
+        if (lastSeenAt == null) lastSeenAt = discoveredAt;
+        if (lifecycleStatus == null) lifecycleStatus = "ACTIVE";
         if (createdAt == null) createdAt = now;
         if (updatedAt == null) updatedAt = now;
     }

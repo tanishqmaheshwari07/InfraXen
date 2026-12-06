@@ -33,10 +33,7 @@ public class AwsEc2DiscoveryAdapter {
                 )
                 .build()) {
 
-            DescribeInstancesResponse response =
-                    ec2Client.describeInstances();
-
-            for (Reservation reservation : response.reservations()) {
+            for (Reservation reservation : ec2Client.describeInstancesPaginator().reservations()) {
                 for (Instance instance : reservation.instances()) {
 
                     CloudResource resource = new CloudResource();
@@ -54,7 +51,7 @@ public class AwsEc2DiscoveryAdapter {
                     resource.setStatus(instance.state() != null ? instance.state().nameAsString() : null);
 
                     resource.setDetails(Map.of(
-                            "instanceType", instance.instanceTypeAsString(),
+                            "instanceType", instance.instanceTypeAsString() == null ? "" : instance.instanceTypeAsString(),
                             "vpcId", instance.vpcId() == null ? "" : instance.vpcId(),
                             "subnetId", instance.subnetId() == null ? "" : instance.subnetId(),
                             "privateIp", instance.privateIpAddress() == null ? "" : instance.privateIpAddress(),
@@ -83,9 +80,7 @@ public class AwsEc2DiscoveryAdapter {
                 )
                 .build()) {
 
-            DescribeVpcsResponse response = ec2Client.describeVpcs();
-
-            for (Vpc vpc : response.vpcs()) {
+            for (Vpc vpc : ec2Client.describeVpcsPaginator().vpcs()) {
 
                 CloudResource resource = new CloudResource();
 
@@ -104,8 +99,8 @@ public class AwsEc2DiscoveryAdapter {
                 resource.setStatus(vpc.stateAsString());
 
                 resource.setDetails(Map.of(
-                        "cidrBlock", vpc.cidrBlock(),
-                        "isDefault", vpc.isDefault()
+                        "cidrBlock", vpc.cidrBlock() == null ? "" : vpc.cidrBlock(),
+                        "isDefault", Boolean.TRUE.equals(vpc.isDefault())
                 ));
 
                 resources.add(resource);
@@ -128,9 +123,7 @@ public class AwsEc2DiscoveryAdapter {
                 )
                 .build()) {
 
-            DescribeVolumesResponse response = ec2Client.describeVolumes();
-
-            for (Volume volume : response.volumes()) {
+            for (Volume volume : ec2Client.describeVolumesPaginator().volumes()) {
 
                 CloudResource resource = new CloudResource();
 

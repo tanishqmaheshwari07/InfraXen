@@ -1,0 +1,238 @@
+package com.infraxen.cloud.service.impl;
+
+import com.infraxen.cloud.dto.CloudResourceResponse;
+import com.infraxen.cloud.dto.PagedResponse;
+import com.infraxen.cloud.entity.CloudConnection;
+import com.infraxen.cloud.entity.CloudResource;
+import com.infraxen.cloud.repository.CloudConnectionRepository;
+import com.infraxen.cloud.repository.CloudResourceRepository;
+import com.infraxen.common.exception.ResourceNotFoundException;
+import com.infraxen.organization.entity.OrganizationRole;
+import com.infraxen.organization.security.OrganizationContext;
+import com.infraxen.organization.service.OrganizationAuthorizationService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class CloudInventoryServiceImplTest {
+
+    @Mock
+    private CloudResourceRepository cloudResourceRepository;
+
+    @Mock
+    private CloudConnectionRepository cloudConnectionRepository;
+
+    @Mock
+    private OrganizationAuthorizationService authorizationService;
+
+    @InjectMocks
+    private CloudInventoryServiceImpl cloudInventoryService;
+
+    private UUID userId;
+    private UUID orgId;
+    private UUID connectionId;
+
+    @BeforeEach
+    void setUp() {
+        userId = UUID.randomUUID();
+        orgId = UUID.randomUUID();
+        connectionId = UUID.randomUUID();
+    }
+
+    @Test
+    void getOrganizationInventory_appliesFiltersLifecycleStatusAndLastSuccessfulSync() {
+        CloudResource ec2 = buildResource("EC2_INSTANCE", "i-123", "ap-south-1");
+        ec2.setLifecycleStatus("STALE");
+
+        OffsetDateTime lastSync = OffsetDateTime.now().minusMinutes(5);
+        CloudConnection conn = new CloudConnection();
+        conn.setId(connectionId);
+        conn.setLastSuccessfulSyncAt(lastSync);
+
+        Pageable expectedPageable = PageRequest.of(1, 10, Sort.by(Sort.Direction.ASC, "resourceName"));
+        Page<CloudResource> pageResult = new PageImpl<>(List.of(ec2), expectedPageable, 25);
+
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), eq("EC2_INSTANCE"), eq("ap-south-1"), eq(connectionId),
+                eq("AWS"), eq("STALE"), eq(true), any(Pageable.class)))
+                .thenReturn(pageResult);
+        when(cloudConnectionRepository.findAllByOrganizationId(orgId))
+                .thenReturn(List.of(conn));
+
+        PagedResponse<CloudResourceResponse> response = cloudInventoryService.getOrganizationInventory(
+                userId, orgId, "ec2_instance", "AP-SOUTH-1", connectionId, "aws",
+                "stale", true, 1, 10, "resourceName", "asc"
+        );
+
+        assertEquals(1, response.content().size());
+        assertEquals("STALE", response.content().get(0).lifecycleStatus());
+        assertEquals(lastSync, response.content().get(0).lastSuccessfulSyncAt());
+        assertNotNull(response.content().get(0).lastSeenAt());
+        assertEquals(1, response.page());
+        assertEquals(10, response.size());
+        assertEquals(25, response.totalElements());
+        assertEquals(3, response.totalPages());
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(cloudResourceRepository).findOrganizationInventory(
+                eq(orgId), eq("EC2_INSTANCE"), eq("ap-south-1"), eq(connectionId),
+                eq("AWS"), eq("STALE"), eq(true), pageableCaptor.capture());
+        assertEquals(Sort.Direction.ASC, pageableCaptor.getValue().getSort().getOrderFor("resourceName").getDirection());
+        verify(cloudResourceRepository, never()).findAll();
+    }
+
+    @Test
+    void getOrganizationInventory_emptyInventory_returnsEmptyPagedResponse() {
+        Pageable pageable = PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "discoveredAt"));
+        Page<CloudResource> emptyPage = new PageImpl<>(List.of(), pageable, 0);
+
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(emptyPage);
+        when(cloudConnectionRepository.findAllByOrganizationId(orgId)).thenReturn(List.of());
+
+        PagedResponse<CloudResourceResponse> response = cloudInventoryService.getOrganizationInventory(
+                userId, orgId, null, null, null, null, null, null,
+                0, 20, "discoveredAt", "desc"
+        );
+
+        assertTrue(response.content().isEmpty());
+        assertEquals(0, response.totalElements());
+        assertEquals(0, response.totalPages());
+        assertTrue(response.first());
+        assertTrue(response.last());
+    }
+
+    @Test
+    void getOrganizationInventory_rejectsNegativePageAndInvalidSizes() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+
+        assertThrows(ResponseStatusException.class, () -> cloudInventoryService.getOrganizationInventory(
+                userId, orgId, null, null, null, null, null, null, -1, 20, "discoveredAt", "desc"));
+        assertThrows(ResponseStatusException.class, () -> cloudInventoryService.getOrganizationInventory(
+                userId, orgId, null, null, null, null, null, null, 0, 0, "discoveredAt", "desc"));
+        assertThrows(ResponseStatusException.class, () -> cloudInventoryService.getOrganizationInventory(
+                userId, orgId, null, null, null, null, null, null, 0, 101, "discoveredAt", "desc"));
+
+        verifyNoInteractions(cloudResourceRepository);
+    }
+
+    @Test
+    void getOrganizationInventory_rejectsInvalidLifecycleStatusSortByAndDirection() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+
+        assertThrows(ResponseStatusException.class, () -> cloudInventoryService.getOrganizationInventory(
+                userId, orgId, null, null, null, null, "ARCHIVED", null, 0, 20, "discoveredAt", "desc"));
+        assertThrows(ResponseStatusException.class, () -> cloudInventoryService.getOrganizationInventory(
+                userId, orgId, null, null, null, null, null, null, 0, 20, "passwordHash", "desc"));
+        assertThrows(ResponseStatusException.class, () -> cloudInventoryService.getOrganizationInventory(
+                userId, orgId, null, null, null, null, null, null, 0, 20, "discoveredAt", "sideways"));
+
+        verifyNoInteractions(cloudResourceRepository);
+    }
+
+    @Test
+    void getOrganizationInventory_nonMember_throwsForbidden() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have access to this organization"));
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudInventoryService.getOrganizationInventory(
+                        userId, orgId, null, null, null, null, null, null,
+                        0, 20, "discoveredAt", "desc")
+        );
+
+        assertEquals(HttpStatus.FORBIDDEN, ex.getStatusCode());
+        verifyNoInteractions(cloudResourceRepository);
+    }
+
+    @Test
+    void getResourceDetails_validOrgMember_returnsResourceWithLastSuccessfulSync() {
+        UUID resourceId = UUID.randomUUID();
+        CloudResource s3 = buildResource("S3_BUCKET", "infraxen-logs", "us-east-1");
+        s3.setId(resourceId);
+
+        OffsetDateTime lastSync = OffsetDateTime.now().minusMinutes(10);
+        CloudConnection conn = new CloudConnection();
+        conn.setId(connectionId);
+        conn.setLastSuccessfulSyncAt(lastSync);
+
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudResourceRepository.findByIdAndOrganizationId(resourceId, orgId))
+                .thenReturn(Optional.of(s3));
+        when(cloudConnectionRepository.findByIdAndOrganizationId(connectionId, orgId))
+                .thenReturn(Optional.of(conn));
+
+        CloudResourceResponse response =
+                cloudInventoryService.getResourceDetails(userId, orgId, resourceId);
+
+        assertEquals(resourceId, response.id());
+        assertEquals("S3_BUCKET", response.resourceType());
+        assertEquals(lastSync, response.lastSuccessfulSyncAt());
+    }
+
+    @Test
+    void getResourceDetails_missingOrCrossOrgResource_throwsNotFound() {
+        UUID foreignResourceId = UUID.randomUUID();
+
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudResourceRepository.findByIdAndOrganizationId(foreignResourceId, orgId))
+                .thenReturn(Optional.empty());
+
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> cloudInventoryService.getResourceDetails(userId, orgId, foreignResourceId)
+        );
+    }
+
+    private CloudResource buildResource(String type, String externalId, String region) {
+        CloudResource resource = new CloudResource();
+        resource.setId(UUID.randomUUID());
+        resource.setCloudConnectionId(connectionId);
+        resource.setProvider("AWS");
+        resource.setResourceType(type);
+        resource.setExternalResourceId(externalId);
+        resource.setResourceName(externalId);
+        resource.setRegion(region);
+        resource.setStatus("ACTIVE");
+        resource.setLifecycleStatus("ACTIVE");
+        resource.setDetails(Map.of("key", "value"));
+        resource.setDiscoveredAt(OffsetDateTime.now());
+        resource.setLastSeenAt(OffsetDateTime.now());
+        resource.setCreatedAt(OffsetDateTime.now());
+        resource.setUpdatedAt(OffsetDateTime.now());
+        return resource;
+    }
+}

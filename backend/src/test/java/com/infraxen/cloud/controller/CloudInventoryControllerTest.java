@@ -1,0 +1,256 @@
+package com.infraxen.cloud.controller;
+
+import com.infraxen.cloud.dto.AsyncCloudDiscoveryResponse;
+import com.infraxen.cloud.dto.CloudResourceResponse;
+import com.infraxen.cloud.dto.PagedResponse;
+import com.infraxen.cloud.service.AsyncCloudDiscoveryService;
+import com.infraxen.cloud.service.CloudConnectionService;
+import com.infraxen.cloud.service.CloudInventoryService;
+import com.infraxen.cloud.service.ResourceDiscoveryService;
+import com.infraxen.common.exception.GlobalExceptionHandler;
+import com.infraxen.common.exception.ResourceNotFoundException;
+import com.infraxen.user.entity.User;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.OffsetDateTime;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@ExtendWith(MockitoExtension.class)
+class CloudInventoryControllerTest {
+
+    private MockMvc mockMvc;
+
+    @Mock
+    private CloudInventoryService cloudInventoryService;
+
+    @Mock
+    private CloudConnectionService cloudConnectionService;
+
+    @Mock
+    private AsyncCloudDiscoveryService asyncCloudDiscoveryService;
+
+    @Mock
+    private ResourceDiscoveryService resourceDiscoveryService;
+
+    private User authenticatedUser;
+    private UUID orgId;
+    private UUID connectionId;
+    private UUID resourceId;
+
+    @BeforeEach
+    void setUp() {
+        SecurityContextHolder.clearContext();
+        CloudInventoryController inventoryController = new CloudInventoryController(cloudInventoryService);
+        CloudConnectionController connectionController =
+                new CloudConnectionController(cloudConnectionService, asyncCloudDiscoveryService);
+        CloudResourceController legacyResourceController =
+                new CloudResourceController(resourceDiscoveryService);
+
+        mockMvc = MockMvcBuilders.standaloneSetup(
+                        inventoryController,
+                        connectionController,
+                        legacyResourceController
+                )
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
+                .build();
+
+        authenticatedUser = new User();
+        authenticatedUser.setId(UUID.randomUUID());
+        authenticatedUser.setEmail("member@infraxen.io");
+        authenticatedUser.setEnabled(true);
+
+        orgId = UUID.randomUUID();
+        connectionId = UUID.randomUUID();
+        resourceId = UUID.randomUUID();
+    }
+
+    @Test
+    void getOrganizationInventory_defaultPaginationAndSorting_doesNotInvokeAwsDiscovery() throws Exception {
+        authenticate();
+
+        CloudResourceResponse ec2 = sampleResponse("EC2_INSTANCE", "ap-south-1", "ACTIVE");
+        PagedResponse<CloudResourceResponse> paged = new PagedResponse<>(
+                List.of(ec2), 0, 20, 1, 1, true, true, false, false
+        );
+
+        when(cloudInventoryService.getOrganizationInventory(
+                authenticatedUser.getId(), orgId, null, null, null, null, null, null,
+                0, 20, "discoveredAt", "desc"))
+                .thenReturn(paged);
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(resourceId.toString()))
+                .andExpect(jsonPath("$.content[0].lifecycleStatus").value("ACTIVE"))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        verifyNoInteractions(resourceDiscoveryService);
+    }
+
+    @Test
+    void getOrganizationInventory_supportsLifecycleAndStaleFiltersWithPagination() throws Exception {
+        authenticate();
+
+        CloudResourceResponse ec2 = sampleResponse("EC2_INSTANCE", "ap-south-1", "STALE");
+        PagedResponse<CloudResourceResponse> paged = new PagedResponse<>(
+                List.of(ec2), 1, 10, 15, 2, false, true, false, true
+        );
+
+        when(cloudInventoryService.getOrganizationInventory(
+                authenticatedUser.getId(), orgId, "EC2_INSTANCE", "ap-south-1", connectionId, "AWS",
+                "STALE", true, 1, 10, "resourceName", "asc"))
+                .thenReturn(paged);
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources")
+                        .param("resourceType", "EC2_INSTANCE")
+                        .param("region", "ap-south-1")
+                        .param("cloudConnectionId", connectionId.toString())
+                        .param("provider", "AWS")
+                        .param("lifecycleStatus", "STALE")
+                        .param("staleOnly", "true")
+                        .param("page", "1")
+                        .param("size", "10")
+                        .param("sortBy", "resourceName")
+                        .param("direction", "asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].lifecycleStatus").value("STALE"))
+                .andExpect(jsonPath("$.page").value(1))
+                .andExpect(jsonPath("$.size").value(10));
+
+        verifyNoInteractions(resourceDiscoveryService);
+    }
+
+    @Test
+    void getOrganizationInventory_unauthenticated_returnsUnauthorized() throws Exception {
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources"))
+                .andExpect(status().isUnauthorized());
+
+        verifyNoInteractions(cloudInventoryService, resourceDiscoveryService);
+    }
+
+    @Test
+    void getOrganizationInventory_nonMember_returnsForbidden() throws Exception {
+        authenticate();
+
+        when(cloudInventoryService.getOrganizationInventory(
+                authenticatedUser.getId(), orgId, null, null, null, null, null, null,
+                0, 20, "discoveredAt", "desc"))
+                .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have access to this organization"));
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void getResourceDetails_valid_returnsResourceWithoutCallingAws() throws Exception {
+        authenticate();
+
+        CloudResourceResponse s3 = sampleResponse("S3_BUCKET", "us-east-1", "ACTIVE");
+        when(cloudInventoryService.getResourceDetails(authenticatedUser.getId(), orgId, resourceId))
+                .thenReturn(s3);
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/" + resourceId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(resourceId.toString()))
+                .andExpect(jsonPath("$.resourceType").value("S3_BUCKET"));
+
+        verifyNoInteractions(resourceDiscoveryService);
+    }
+
+    @Test
+    void getResourceDetails_missingOrCrossOrg_returnsNotFound() throws Exception {
+        authenticate();
+
+        when(cloudInventoryService.getResourceDetails(authenticatedUser.getId(), orgId, resourceId))
+                .thenThrow(new ResourceNotFoundException("Cloud resource not found"));
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/" + resourceId))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void discoverResources_admin_returnsAcceptedAndQueuedResponse() throws Exception {
+        authenticate();
+
+        UUID jobId = UUID.randomUUID();
+        when(asyncCloudDiscoveryService.enqueueDiscovery(authenticatedUser.getId(), orgId, connectionId))
+                .thenReturn(AsyncCloudDiscoveryResponse.queued(jobId, orgId, connectionId, OffsetDateTime.now()));
+
+        mockMvc.perform(post("/api/v1/organizations/" + orgId + "/cloud-connections/" + connectionId + "/discover"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.jobId").value(jobId.toString()))
+                .andExpect(jsonPath("$.organizationId").value(orgId.toString()))
+                .andExpect(jsonPath("$.cloudConnectionId").value(connectionId.toString()))
+                .andExpect(jsonPath("$.status").value("QUEUED"))
+                .andExpect(jsonPath("$.message").value(AsyncCloudDiscoveryResponse.QUEUED_MESSAGE));
+
+        verifyNoInteractions(resourceDiscoveryService);
+    }
+
+    @Test
+    void discoverResources_memberOrInactiveOrUnauthenticated_returnsExpectedErrors() throws Exception {
+        mockMvc.perform(post("/api/v1/organizations/" + orgId + "/cloud-connections/" + connectionId + "/discover"))
+                .andExpect(status().isUnauthorized());
+
+        authenticate();
+        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "Insufficient organization permissions"))
+                .when(asyncCloudDiscoveryService).enqueueDiscovery(authenticatedUser.getId(), orgId, connectionId);
+        mockMvc.perform(post("/api/v1/organizations/" + orgId + "/cloud-connections/" + connectionId + "/discover"))
+                .andExpect(status().isForbidden());
+
+        doThrow(new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cloud connection must be verified before discovery"))
+                .when(asyncCloudDiscoveryService).enqueueDiscovery(authenticatedUser.getId(), orgId, connectionId);
+        mockMvc.perform(post("/api/v1/organizations/" + orgId + "/cloud-connections/" + connectionId + "/discover"))
+                .andExpect(status().isBadRequest());
+    }
+
+    private void authenticate() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(authenticatedUser, null, Collections.emptyList())
+        );
+    }
+
+    private CloudResourceResponse sampleResponse(String resourceType, String region, String lifecycleStatus) {
+        OffsetDateTime now = OffsetDateTime.now();
+        return new CloudResourceResponse(
+                resourceId,
+                connectionId,
+                "AWS",
+                resourceType,
+                "ext-123",
+                "sample-name",
+                region,
+                "ACTIVE",
+                lifecycleStatus,
+                Map.of("region", region),
+                now,
+                now,
+                now,
+                now,
+                now
+        );
+    }
+}
