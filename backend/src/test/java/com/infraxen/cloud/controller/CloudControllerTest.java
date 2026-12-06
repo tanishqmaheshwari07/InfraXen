@@ -1,6 +1,7 @@
 package com.infraxen.cloud.controller;
 
 import com.infraxen.cloud.dto.CloudConnectionResponse;
+import com.infraxen.cloud.dto.CloudConnectionSetupResponse;
 import com.infraxen.cloud.dto.CloudConnectionSyncStatusResponse;
 import com.infraxen.cloud.dto.CloudSyncHistoryResponse;
 import com.infraxen.cloud.dto.CreateCloudConnectionRequest;
@@ -106,7 +107,35 @@ class CloudControllerTest {
         );
 
         when(cloudConnectionService.createConnection(eq(authenticatedUser.getId()), eq(orgId), any(CreateCloudConnectionRequest.class)))
-                .thenReturn(new CloudConnectionResponse(
+                .thenReturn(new CloudConnectionSetupResponse(
+                        connectionId,
+                        "AWS",
+                        "Prod AWS",
+                        "arn:aws:iam::123456789012:role/InfraXenReadOnly",
+                        "ap-south-1",
+                        null,
+                        "PENDING",
+                        null,
+                        OffsetDateTime.now(),
+                        "secure-external-id"
+                ));
+
+        mockMvc.perform(post("/api/v1/organizations/" + orgId + "/cloud-connections")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"connectionName\":\"Prod AWS\",\"roleArn\":\"arn:aws:iam::123456789012:role/InfraXenReadOnly\",\"region\":\"ap-south-1\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.externalId").value("secure-external-id"));
+    }
+
+    @Test
+    void getConnections_authenticated_doesNotExposeExternalId() throws Exception {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(authenticatedUser, null, Collections.emptyList())
+        );
+
+        when(cloudConnectionService.getConnections(authenticatedUser.getId(), orgId))
+                .thenReturn(List.of(new CloudConnectionResponse(
                         connectionId,
                         "AWS",
                         "Prod AWS",
@@ -116,13 +145,36 @@ class CloudControllerTest {
                         "PENDING",
                         null,
                         OffsetDateTime.now()
+                )));
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/cloud-connections"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].connectionName").value("Prod AWS"))
+                .andExpect(jsonPath("$[0].externalId").doesNotExist());
+    }
+
+    @Test
+    void verifyConnection_authenticated_doesNotExposeExternalId() throws Exception {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(authenticatedUser, null, Collections.emptyList())
+        );
+
+        when(cloudConnectionService.verifyConnection(authenticatedUser.getId(), orgId, connectionId))
+                .thenReturn(new CloudConnectionResponse(
+                        connectionId,
+                        "AWS",
+                        "Prod AWS",
+                        "arn:aws:iam::123456789012:role/InfraXenReadOnly",
+                        "ap-south-1",
+                        "123456789012",
+                        "ACTIVE",
+                        OffsetDateTime.now(),
+                        OffsetDateTime.now()
                 ));
 
-        mockMvc.perform(post("/api/v1/organizations/" + orgId + "/cloud-connections")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"connectionName\":\"Prod AWS\",\"roleArn\":\"arn:aws:iam::123456789012:role/InfraXenReadOnly\",\"region\":\"ap-south-1\"}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.status").value("PENDING"))
+        mockMvc.perform(post("/api/v1/organizations/" + orgId + "/cloud-connections/" + connectionId + "/verify"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.externalId").doesNotExist());
     }
 

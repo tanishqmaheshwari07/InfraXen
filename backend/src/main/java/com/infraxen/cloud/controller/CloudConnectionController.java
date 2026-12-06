@@ -3,6 +3,7 @@ package com.infraxen.cloud.controller;
 
 import com.infraxen.cloud.dto.AsyncCloudDiscoveryResponse;
 import com.infraxen.cloud.dto.CloudConnectionResponse;
+import com.infraxen.cloud.dto.CloudConnectionSetupResponse;
 import com.infraxen.cloud.dto.CloudConnectionSyncStatusResponse;
 import com.infraxen.cloud.dto.CloudSyncHistoryResponse;
 import com.infraxen.cloud.dto.CreateCloudConnectionRequest;
@@ -34,7 +35,7 @@ public class CloudConnectionController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public CloudConnectionResponse createConnection(
+    public CloudConnectionSetupResponse createConnection(
             @AuthenticationPrincipal User authenticatedUser,
             @PathVariable UUID organizationId,
             @Valid @RequestBody CreateCloudConnectionRequest request) {

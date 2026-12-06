@@ -1,6 +1,7 @@
 package com.infraxen.cloud.service.impl;
 
 import com.infraxen.cloud.dto.CloudConnectionResponse;
+import com.infraxen.cloud.dto.CloudConnectionSetupResponse;
 import com.infraxen.cloud.dto.CloudConnectionSyncStatusResponse;
 import com.infraxen.cloud.dto.CloudSyncHistoryResponse;
 import com.infraxen.cloud.dto.CreateCloudConnectionRequest;
@@ -82,12 +83,13 @@ class CloudConnectionServiceImplTest {
                     return conn;
                 });
 
-        CloudConnectionResponse response =
+        CloudConnectionSetupResponse response =
                 cloudConnectionService.createConnection(userId, orgId, request);
 
         assertEquals("AWS", response.provider());
         assertEquals("Prod AWS", response.connectionName());
         assertEquals("PENDING", response.status());
+        assertEquals("secure-random-external-id", response.externalId());
 
         ArgumentCaptor<CloudConnection> captor = ArgumentCaptor.forClass(CloudConnection.class);
         verify(cloudConnectionRepository).save(captor.capture());

@@ -1,6 +1,7 @@
 package com.infraxen.cloud.service.impl;
 
 import com.infraxen.cloud.dto.CloudConnectionResponse;
+import com.infraxen.cloud.dto.CloudConnectionSetupResponse;
 import com.infraxen.cloud.dto.CloudConnectionSyncStatusResponse;
 import com.infraxen.cloud.dto.CloudSyncHistoryResponse;
 import com.infraxen.cloud.dto.CreateCloudConnectionRequest;
@@ -52,7 +53,7 @@ public class CloudConnectionServiceImpl implements CloudConnectionService {
 
     @Override
     @Transactional
-    public CloudConnectionResponse createConnection(
+    public CloudConnectionSetupResponse createConnection(
             UUID userId,
             UUID organizationId,
             CreateCloudConnectionRequest request) {
@@ -85,7 +86,7 @@ public class CloudConnectionServiceImpl implements CloudConnectionService {
         CloudConnection savedConnection =
                 cloudConnectionRepository.save(connection);
 
-        return CloudConnectionResponse.fromEntity(savedConnection);
+        return CloudConnectionSetupResponse.fromEntity(savedConnection);
     }
 
     @Override

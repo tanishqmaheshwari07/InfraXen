@@ -1,6 +1,7 @@
 package com.infraxen.cloud.service;
 
 import com.infraxen.cloud.dto.CloudConnectionResponse;
+import com.infraxen.cloud.dto.CloudConnectionSetupResponse;
 import com.infraxen.cloud.dto.CloudConnectionSyncStatusResponse;
 import com.infraxen.cloud.dto.CloudSyncHistoryResponse;
 import com.infraxen.cloud.dto.CreateCloudConnectionRequest;
@@ -11,7 +12,7 @@ import java.util.UUID;
 
 public interface CloudConnectionService {
 
-    CloudConnectionResponse createConnection(
+    CloudConnectionSetupResponse createConnection(
             UUID userId,
             UUID organizationId,
             CreateCloudConnectionRequest request
