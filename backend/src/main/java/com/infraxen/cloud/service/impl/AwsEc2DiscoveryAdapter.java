@@ -42,20 +42,57 @@ public class AwsEc2DiscoveryAdapter {
                     resource.setProvider("AWS");
                     resource.setResourceType("EC2_INSTANCE");
                     resource.setExternalResourceId(instance.instanceId());
+
                     resource.setResourceName(instance.tags().stream()
                             .filter(tag -> "Name".equals(tag.key()))
                             .map(Tag::value)
                             .findFirst()
                             .orElse(instance.instanceId()));
+
                     resource.setRegion(connection.getRegion());
-                    resource.setStatus(instance.state() != null ? instance.state().nameAsString() : null);
+                    resource.setStatus(
+                            instance.state() != null
+                                    ? instance.state().nameAsString()
+                                    : null
+                    );
+
+                    String availabilityZone =
+                            instance.placement() != null
+                                    && instance.placement().availabilityZone() != null
+                                    ? instance.placement().availabilityZone()
+                                    : "";
+
+                    String launchTime =
+                            instance.launchTime() != null
+                                    ? instance.launchTime().toString()
+                                    : "";
+
+                    List<String> securityGroupIds =
+                            instance.securityGroups() == null
+                                    ? List.of()
+                                    : instance.securityGroups().stream()
+                                            .map(GroupIdentifier::groupId)
+                                            .filter(Objects::nonNull)
+                                            .toList();
+
+                    String iamInstanceProfileArn =
+                            instance.iamInstanceProfile() != null
+                                    && instance.iamInstanceProfile().arn() != null
+                                    ? instance.iamInstanceProfile().arn()
+                                    : "";
 
                     resource.setDetails(Map.of(
                             "instanceType", instance.instanceTypeAsString() == null ? "" : instance.instanceTypeAsString(),
                             "vpcId", instance.vpcId() == null ? "" : instance.vpcId(),
                             "subnetId", instance.subnetId() == null ? "" : instance.subnetId(),
                             "privateIp", instance.privateIpAddress() == null ? "" : instance.privateIpAddress(),
-                            "publicIp", instance.publicIpAddress() == null ? "" : instance.publicIpAddress()
+                            "publicIp", instance.publicIpAddress() == null ? "" : instance.publicIpAddress(),
+
+                            // Additional EC2 metadata
+                            "availabilityZone", availabilityZone,
+                            "launchTime", launchTime,
+                            "securityGroupIds", securityGroupIds,
+                            "iamInstanceProfileArn", iamInstanceProfileArn
                     ));
 
                     resources.add(resource);
@@ -65,7 +102,6 @@ public class AwsEc2DiscoveryAdapter {
 
         return resources;
     }
-
 
     public List<CloudResource> discoverVpcs(
             CloudConnection connection,
@@ -139,8 +175,8 @@ public class AwsEc2DiscoveryAdapter {
                                 .map(Tag::value)
                                 .findFirst()
                                 .orElse(volume.volumeId());
-                resource.setResourceName(resourceName);
 
+                resource.setResourceName(resourceName);
                 resource.setRegion(connection.getRegion());
                 resource.setStatus(volume.stateAsString());
 
@@ -166,5 +202,4 @@ public class AwsEc2DiscoveryAdapter {
 
         return resources;
     }
-
 }
