@@ -38,6 +38,9 @@ class CloudSyncPersistenceServiceTest {
     @Mock
     private CloudSyncHistoryRepository cloudSyncHistoryRepository;
 
+    @Mock
+    private CloudResourceRelationshipReconciler relationshipReconciler;
+
     @InjectMocks
     private CloudSyncPersistenceService syncPersistenceService;
 
@@ -521,6 +524,33 @@ class CloudSyncPersistenceServiceTest {
         assertEquals(1, history.getStaleCount());
         verify(cloudResourceRepository, never()).delete(any());
         verify(cloudResourceRepository, never()).deleteAll(any());
+    }
+
+    @Test
+    void saveDiscoveredResourcesAndMarkSuccess_reconciliationFailure_propagatesBeforeMarkingSuccess() {
+        UUID syncRunId = UUID.randomUUID();
+        CloudSyncHistory history = new CloudSyncHistory();
+        history.setId(syncRunId);
+        history.setSyncStatus("IN_PROGRESS");
+
+        when(cloudConnectionRepository.findByIdAndOrganizationIdForUpdate(connectionId, orgId))
+                .thenReturn(Optional.of(activeConnection));
+        when(cloudSyncHistoryRepository.findByIdAndCloudConnectionIdAndOrganizationId(
+                syncRunId, connectionId, orgId))
+                .thenReturn(Optional.of(history));
+        when(cloudResourceRepository.findAllByCloudConnectionId(connectionId))
+                .thenReturn(List.of());
+        doThrow(new IllegalStateException("Relationship reconciliation failed"))
+                .when(relationshipReconciler).reconcileForConnection(eq(orgId), eq(connectionId), any());
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> syncPersistenceService.saveDiscoveredResourcesAndMarkSuccess(
+                        connectionId, orgId, syncRunId, List.of())
+        );
+
+        assertEquals("IN_PROGRESS", history.getSyncStatus());
+        verify(cloudConnectionRepository, never()).save(any());
     }
 
     private CloudResource buildExisting(String type, String externalId, String lifecycleStatus, OffsetDateTime createdAt) {

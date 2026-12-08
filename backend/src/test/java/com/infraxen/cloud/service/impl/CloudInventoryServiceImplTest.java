@@ -1,10 +1,13 @@
 package com.infraxen.cloud.service.impl;
 
+import com.infraxen.cloud.dto.CloudResourceGraphResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.entity.CloudConnection;
 import com.infraxen.cloud.entity.CloudResource;
+import com.infraxen.cloud.entity.CloudResourceRelationship;
 import com.infraxen.cloud.repository.CloudConnectionRepository;
+import com.infraxen.cloud.repository.CloudResourceRelationshipRepository;
 import com.infraxen.cloud.repository.CloudResourceRepository;
 import com.infraxen.common.exception.ResourceNotFoundException;
 import com.infraxen.organization.entity.OrganizationRole;
@@ -44,6 +47,9 @@ class CloudInventoryServiceImplTest {
 
     @Mock
     private CloudConnectionRepository cloudConnectionRepository;
+
+    @Mock
+    private CloudResourceRelationshipRepository cloudResourceRelationshipRepository;
 
     @Mock
     private OrganizationAuthorizationService authorizationService;
@@ -259,6 +265,88 @@ class CloudInventoryServiceImplTest {
 
         assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
         verifyNoInteractions(cloudResourceRepository);
+    }
+
+    @Test
+    void getResourceGraph_validConnection_returnsNodesAndEdges() {
+        CloudConnection conn = new CloudConnection();
+        conn.setId(connectionId);
+        conn.setOrganizationId(orgId);
+
+        CloudResource vpc = buildResource("VPC", "vpc-1", "us-east-1");
+        CloudResource ec2 = buildResource("EC2_INSTANCE", "i-1", "us-east-1");
+        CloudResourceRelationship edge = new CloudResourceRelationship();
+        edge.setId(UUID.randomUUID());
+        edge.setOrganizationId(orgId);
+        edge.setCloudConnectionId(connectionId);
+        edge.setSourceResourceId(ec2.getId());
+        edge.setTargetResourceId(vpc.getId());
+        edge.setRelationshipType("RUNS_IN_VPC");
+        edge.setMetadata(Map.of("vpcId", "vpc-1"));
+
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudConnectionRepository.findByIdAndOrganizationId(connectionId, orgId))
+                .thenReturn(Optional.of(conn));
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), eq(connectionId), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(ec2, vpc), PageRequest.of(0, 500), 2));
+        when(cloudResourceRelationshipRepository.findGraphEdges(eq(orgId), eq(connectionId), any()))
+                .thenReturn(List.of(edge));
+
+        CloudResourceGraphResponse graph = cloudInventoryService.getResourceGraph(
+                userId, orgId, connectionId, null, 500);
+
+        assertEquals(2, graph.nodeCount());
+        assertEquals(1, graph.edgeCount());
+        assertFalse(graph.truncated());
+        assertEquals("RUNS_IN_VPC", graph.edges().get(0).relationshipType());
+    }
+
+    @Test
+    void getResourceGraph_emptyInventory_returnsEmptyGraphWithoutEdgeQuery() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(Page.empty());
+
+        CloudResourceGraphResponse graph = cloudInventoryService.getResourceGraph(
+                userId, orgId, null, null, 500);
+
+        assertEquals(0, graph.nodeCount());
+        assertEquals(0, graph.edgeCount());
+        verifyNoInteractions(cloudResourceRelationshipRepository);
+    }
+
+    @Test
+    void getResourceGraph_invalidLimitAndTruncatedFlag_handledCorrectly() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+
+        ResponseStatusException low = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudInventoryService.getResourceGraph(userId, orgId, null, null, 0)
+        );
+        assertEquals(HttpStatus.BAD_REQUEST, low.getStatusCode());
+
+        ResponseStatusException high = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudInventoryService.getResourceGraph(userId, orgId, null, null, 501)
+        );
+        assertEquals(HttpStatus.BAD_REQUEST, high.getStatusCode());
+
+        CloudResource ec2 = buildResource("EC2_INSTANCE", "i-1", "us-east-1");
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(ec2), PageRequest.of(0, 1), 2));
+        when(cloudResourceRelationshipRepository.findGraphEdges(eq(orgId), isNull(), any()))
+                .thenReturn(List.of());
+
+        CloudResourceGraphResponse truncatedGraph = cloudInventoryService.getResourceGraph(
+                userId, orgId, null, null, 1);
+        assertTrue(truncatedGraph.truncated());
+        assertEquals(1, truncatedGraph.nodeCount());
     }
 
     private CloudResource buildResource(String type, String externalId, String region) {

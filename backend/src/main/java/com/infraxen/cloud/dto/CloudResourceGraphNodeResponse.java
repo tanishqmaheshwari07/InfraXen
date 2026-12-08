@@ -1,0 +1,36 @@
+package com.infraxen.cloud.dto;
+
+import com.infraxen.cloud.entity.CloudResource;
+
+import java.util.UUID;
+
+public record CloudResourceGraphNodeResponse(
+        UUID id,
+        UUID cloudConnectionId,
+        String provider,
+        String resourceType,
+        String externalResourceId,
+        String label,
+        String region,
+        String status,
+        String lifecycleStatus
+) {
+
+    public static CloudResourceGraphNodeResponse fromEntity(CloudResource resource) {
+        String label = resource.getResourceName() != null && !resource.getResourceName().isBlank()
+                ? resource.getResourceName()
+                : resource.getExternalResourceId();
+
+        return new CloudResourceGraphNodeResponse(
+                resource.getId(),
+                resource.getCloudConnectionId(),
+                resource.getProvider(),
+                resource.getResourceType(),
+                resource.getExternalResourceId(),
+                label,
+                resource.getRegion(),
+                resource.getStatus(),
+                resource.getLifecycleStatus()
+        );
+    }
+}

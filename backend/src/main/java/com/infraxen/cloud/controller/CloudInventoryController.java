@@ -1,5 +1,6 @@
 package com.infraxen.cloud.controller;
 
+import com.infraxen.cloud.dto.CloudResourceGraphResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.service.CloudInventoryService;
@@ -53,6 +54,23 @@ public class CloudInventoryController {
                 size,
                 sortBy,
                 direction
+        );
+    }
+
+    @GetMapping("/graph")
+    public CloudResourceGraphResponse getResourceGraph(
+            @AuthenticationPrincipal User authenticatedUser,
+            @PathVariable UUID organizationId,
+            @RequestParam(required = false) UUID cloudConnectionId,
+            @RequestParam(required = false) String lifecycleStatus,
+            @RequestParam(defaultValue = "500") int limit) {
+
+        return cloudInventoryService.getResourceGraph(
+                requireUserId(authenticatedUser),
+                organizationId,
+                cloudConnectionId,
+                lifecycleStatus,
+                limit
         );
     }
 

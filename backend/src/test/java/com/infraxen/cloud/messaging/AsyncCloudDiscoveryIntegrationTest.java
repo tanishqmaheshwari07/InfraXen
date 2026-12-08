@@ -122,6 +122,7 @@ class AsyncCloudDiscoveryIntegrationTest {
         drainQueue(CloudDiscoveryRabbitConfig.DISCOVERY_DLQ);
 
         for (UUID connectionId : createdConnectionIds) {
+            jdbcTemplate.update("DELETE FROM cloud_resource_relationships WHERE cloud_connection_id = ?", connectionId);
             jdbcTemplate.update("DELETE FROM cloud_resources WHERE cloud_connection_id = ?", connectionId);
             jdbcTemplate.update("DELETE FROM cloud_sync_history WHERE cloud_connection_id = ?", connectionId);
             jdbcTemplate.update("DELETE FROM cloud_connections WHERE id = ?", connectionId);
@@ -152,12 +153,18 @@ class AsyncCloudDiscoveryIntegrationTest {
                 doReturn(fakeCreds).when(resourceDiscoveryService),
                 any(CloudConnection.class));
 
+        CloudResource ec2WithVpc = mockResource(connectionId, "AWS", "EC2_INSTANCE", "i-async-01", "web-node", "us-east-1", "running");
+        ec2WithVpc.setDetails(Map.of("vpcId", "vpc-async-01"));
+        CloudResource vpcRes = mockResource(connectionId, "AWS", "VPC", "vpc-async-01", "main-vpc", "us-east-1", "available");
+        CloudResource ebsAttached = mockResource(connectionId, "AWS", "EBS_VOLUME", "vol-async-01", "root-vol", "us-east-1", "in-use");
+        ebsAttached.setDetails(Map.of("attachedInstanceIds", List.of("i-async-01")));
+
         when(awsEc2DiscoveryAdapter.discoverInstances(any(), any()))
-                .thenReturn(List.of(mockResource(connectionId, "AWS", "EC2_INSTANCE", "i-async-01", "web-node", "us-east-1", "running")));
+                .thenReturn(List.of(ec2WithVpc));
         when(awsEc2DiscoveryAdapter.discoverVpcs(any(), any()))
-                .thenReturn(List.of(mockResource(connectionId, "AWS", "VPC", "vpc-async-01", "main-vpc", "us-east-1", "available")));
+                .thenReturn(List.of(vpcRes));
         when(awsEc2DiscoveryAdapter.discoverVolumes(any(), any()))
-                .thenReturn(List.of(mockResource(connectionId, "AWS", "EBS_VOLUME", "vol-async-01", "root-vol", "us-east-1", "in-use")));
+                .thenReturn(List.of(ebsAttached));
         when(awsS3DiscoveryAdapter.discoverBuckets(any(), any()))
                 .thenReturn(List.of(mockResource(connectionId, "AWS", "S3_BUCKET", "bucket-async-" + suffix, "bucket-async-" + suffix, "us-east-1", "ACTIVE")));
 
@@ -210,6 +217,18 @@ class AsyncCloudDiscoveryIntegrationTest {
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1));
+
+        // 1c. Resource Graph API returns 4 nodes and 2 extracted edges without calling AWS
+        clearInvocations(resourceDiscoveryService);
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/resources/graph", orgId)
+                        .param("cloudConnectionId", connectionId.toString())
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nodeCount").value(4))
+                .andExpect(jsonPath("$.edgeCount").value(2));
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                verify(resourceDiscoveryService, times(0)),
+                any(CloudConnection.class));
 
         // 2. Duplicate delivery safety: re-publish same jobId after SUCCESS
         clearInvocations(resourceDiscoveryService);
@@ -362,6 +381,44 @@ class AsyncCloudDiscoveryIntegrationTest {
                         orgId, connectionId, UUID.randomUUID())
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isNotFound());
+
+        // Failed sync preserved the previous 2-edge graph, and cross-org graph access is 403
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/resources/graph", orgId)
+                        .param("cloudConnectionId", connectionId.toString())
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nodeCount").value(4))
+                .andExpect(jsonPath("$.edgeCount").value(2));
+
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/resources/graph", orgId)
+                        .param("cloudConnectionId", connectionId.toString())
+                        .header("Authorization", "Bearer " + otherToken))
+                .andExpect(status().isForbidden());
+
+        // 5. Reconcile obsolete edge when EBS volume is detached on a new successful sync
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                doReturn(fakeCreds).when(resourceDiscoveryService),
+                any(CloudConnection.class));
+        CloudResource ebsDetached = mockResource(connectionId, "AWS", "EBS_VOLUME", "vol-async-01", "root-vol", "us-east-1", "available");
+        ebsDetached.setDetails(Map.of("attachedInstanceIds", List.of()));
+        when(awsEc2DiscoveryAdapter.discoverVolumes(any(), any()))
+                .thenReturn(List.of(ebsDetached));
+
+        MvcResult reconcileResult = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        UUID reconcileJobId = UUID.fromString(objectMapper.readTree(reconcileResult.getResponse().getContentAsString()).get("jobId").asText());
+        JsonNode reconcileRun = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, reconcileJobId, Duration.ofSeconds(10));
+        assertThat(reconcileRun.get("syncStatus").asText()).isEqualTo("SUCCESS");
+
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/resources/graph", orgId)
+                        .param("cloudConnectionId", connectionId.toString())
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nodeCount").value(4))
+                .andExpect(jsonPath("$.edgeCount").value(1))
+                .andExpect(jsonPath("$.edges[0].relationshipType").value("RUNS_IN_VPC"));
     }
 
     @Test

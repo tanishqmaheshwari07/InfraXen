@@ -1,6 +1,9 @@
 package com.infraxen.cloud.controller;
 
 import com.infraxen.cloud.dto.AsyncCloudDiscoveryResponse;
+import com.infraxen.cloud.dto.CloudResourceGraphEdgeResponse;
+import com.infraxen.cloud.dto.CloudResourceGraphNodeResponse;
+import com.infraxen.cloud.dto.CloudResourceGraphResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.service.AsyncCloudDiscoveryService;
@@ -189,6 +192,48 @@ class CloudInventoryControllerTest {
 
         mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/" + resourceId))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void getResourceGraph_valid_returnsGraphWithoutCallingAws() throws Exception {
+        authenticate();
+
+        UUID ec2Id = UUID.randomUUID();
+        UUID vpcId = UUID.randomUUID();
+        CloudResourceGraphResponse graph = new CloudResourceGraphResponse(
+                orgId,
+                connectionId,
+                2,
+                1,
+                false,
+                List.of(
+                        new CloudResourceGraphNodeResponse(ec2Id, connectionId, "AWS", "EC2_INSTANCE", "i-1", "web", "us-east-1", "running", "ACTIVE"),
+                        new CloudResourceGraphNodeResponse(vpcId, connectionId, "AWS", "VPC", "vpc-1", "main", "us-east-1", "available", "ACTIVE")
+                ),
+                List.of(
+                        new CloudResourceGraphEdgeResponse(UUID.randomUUID(), connectionId, ec2Id, vpcId, "RUNS_IN_VPC", Map.of("vpcId", "vpc-1"))
+                )
+        );
+
+        when(cloudInventoryService.getResourceGraph(authenticatedUser.getId(), orgId, connectionId, null, 500))
+                .thenReturn(graph);
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/graph")
+                        .param("cloudConnectionId", connectionId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nodeCount").value(2))
+                .andExpect(jsonPath("$.edgeCount").value(1))
+                .andExpect(jsonPath("$.edges[0].relationshipType").value("RUNS_IN_VPC"));
+
+        verifyNoInteractions(resourceDiscoveryService);
+    }
+
+    @Test
+    void getResourceGraph_unauthenticated_returnsUnauthorized() throws Exception {
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/graph"))
+                .andExpect(status().isUnauthorized());
+
+        verifyNoInteractions(cloudInventoryService, resourceDiscoveryService);
     }
 
     @Test

@@ -37,6 +37,7 @@ public class CloudSyncPersistenceService {
     private final CloudConnectionRepository cloudConnectionRepository;
     private final CloudResourceRepository cloudResourceRepository;
     private final CloudSyncHistoryRepository cloudSyncHistoryRepository;
+    private final CloudResourceRelationshipReconciler relationshipReconciler;
 
     public record SyncStartResult(
             CloudConnection connection,
@@ -262,6 +263,12 @@ public class CloudSyncPersistenceService {
                 staleCount++;
             }
         }
+
+        relationshipReconciler.reconcileForConnection(
+                organizationId,
+                connection.getId(),
+                existingConnectionResources
+        );
 
         connection.setSyncStatus("SUCCESS");
         connection.setLastSuccessfulSyncAt(syncedAt);

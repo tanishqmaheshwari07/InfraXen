@@ -1,10 +1,15 @@
 package com.infraxen.cloud.service.impl;
 
+import com.infraxen.cloud.dto.CloudResourceGraphEdgeResponse;
+import com.infraxen.cloud.dto.CloudResourceGraphNodeResponse;
+import com.infraxen.cloud.dto.CloudResourceGraphResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.entity.CloudConnection;
 import com.infraxen.cloud.entity.CloudResource;
+import com.infraxen.cloud.entity.CloudResourceRelationship;
 import com.infraxen.cloud.repository.CloudConnectionRepository;
+import com.infraxen.cloud.repository.CloudResourceRelationshipRepository;
 import com.infraxen.cloud.repository.CloudResourceRepository;
 import com.infraxen.cloud.service.CloudInventoryService;
 import com.infraxen.common.exception.ResourceNotFoundException;
@@ -45,9 +50,11 @@ public class CloudInventoryServiceImpl implements CloudInventoryService {
     );
     private static final int MAX_FILTER_LENGTH = 50;
     private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_GRAPH_NODES = 500;
 
     private final CloudResourceRepository cloudResourceRepository;
     private final CloudConnectionRepository cloudConnectionRepository;
+    private final CloudResourceRelationshipRepository cloudResourceRelationshipRepository;
     private final OrganizationAuthorizationService authorizationService;
 
     @Override
@@ -178,6 +185,88 @@ public class CloudInventoryServiceImpl implements CloudInventoryService {
                 .orElse(null);
 
         return CloudResourceResponse.fromEntity(resource, lastSuccessfulSyncAt);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public CloudResourceGraphResponse getResourceGraph(
+            UUID userId,
+            UUID organizationId,
+            UUID cloudConnectionId,
+            String lifecycleStatus,
+            int limit) {
+
+        authorizationService.requireMembership(userId, organizationId);
+
+        if (limit < 1 || limit > MAX_GRAPH_NODES) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Graph node limit must be between 1 and " + MAX_GRAPH_NODES
+            );
+        }
+
+        if (cloudConnectionId != null) {
+            cloudConnectionRepository
+                    .findByIdAndOrganizationId(cloudConnectionId, organizationId)
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "Cloud connection not found"
+                    ));
+        }
+
+        String normalizedLifecycleStatus = normalizeLifecycleStatus(lifecycleStatus);
+
+        Page<CloudResource> nodePage = cloudResourceRepository.findOrganizationInventory(
+                organizationId,
+                null,
+                null,
+                cloudConnectionId,
+                null,
+                normalizedLifecycleStatus,
+                null,
+                PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "discoveredAt"))
+        );
+
+        if (nodePage.isEmpty()) {
+            return new CloudResourceGraphResponse(
+                    organizationId,
+                    cloudConnectionId,
+                    0,
+                    0,
+                    false,
+                    java.util.List.of(),
+                    java.util.List.of()
+            );
+        }
+
+        java.util.List<CloudResourceGraphNodeResponse> nodes = nodePage.getContent().stream()
+                .map(CloudResourceGraphNodeResponse::fromEntity)
+                .toList();
+
+        java.util.Set<UUID> nodeIds = nodePage.getContent().stream()
+                .map(CloudResource::getId)
+                .collect(java.util.stream.Collectors.toSet());
+
+        java.util.List<CloudResourceRelationship> relationships =
+                cloudResourceRelationshipRepository.findGraphEdges(
+                        organizationId,
+                        cloudConnectionId,
+                        nodeIds
+                );
+
+        java.util.List<CloudResourceGraphEdgeResponse> edges = relationships.stream()
+                .map(CloudResourceGraphEdgeResponse::fromEntity)
+                .toList();
+
+        return new CloudResourceGraphResponse(
+                organizationId,
+                cloudConnectionId,
+                nodes.size(),
+                edges.size(),
+                nodePage.hasNext(),
+                nodes,
+                edges
+        );
     }
 
     private String validateSortBy(String sortBy) {
