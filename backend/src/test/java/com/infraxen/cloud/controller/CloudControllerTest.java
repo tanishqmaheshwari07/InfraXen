@@ -3,13 +3,13 @@ package com.infraxen.cloud.controller;
 import com.infraxen.cloud.dto.CloudConnectionResponse;
 import com.infraxen.cloud.dto.CloudConnectionSetupResponse;
 import com.infraxen.cloud.dto.CloudConnectionSyncStatusResponse;
+import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.CloudSyncHistoryResponse;
 import com.infraxen.cloud.dto.CreateCloudConnectionRequest;
 import com.infraxen.cloud.dto.PagedResponse;
-import com.infraxen.cloud.entity.CloudResource;
 import com.infraxen.cloud.service.AsyncCloudDiscoveryService;
 import com.infraxen.cloud.service.CloudConnectionService;
-import com.infraxen.cloud.service.ResourceDiscoveryService;
+import com.infraxen.cloud.service.CloudInventoryService;
 import com.infraxen.common.exception.GlobalExceptionHandler;
 import com.infraxen.user.entity.User;
 import org.junit.jupiter.api.AfterEach;
@@ -37,6 +37,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -52,7 +53,7 @@ class CloudControllerTest {
     private AsyncCloudDiscoveryService asyncCloudDiscoveryService;
 
     @Mock
-    private ResourceDiscoveryService resourceDiscoveryService;
+    private CloudInventoryService cloudInventoryService;
 
     private User authenticatedUser;
     private UUID orgId;
@@ -63,7 +64,7 @@ class CloudControllerTest {
         SecurityContextHolder.clearContext();
         CloudConnectionController connectionController =
                 new CloudConnectionController(cloudConnectionService, asyncCloudDiscoveryService);
-        CloudResourceController resourceController = new CloudResourceController(resourceDiscoveryService);
+        CloudResourceController resourceController = new CloudResourceController(cloudInventoryService);
 
         mockMvc = MockMvcBuilders.standaloneSetup(connectionController, resourceController)
                 .setControllerAdvice(new GlobalExceptionHandler())
@@ -179,29 +180,86 @@ class CloudControllerTest {
     }
 
     @Test
-    void getResources_authenticated_returnsUnifiedInventory() throws Exception {
+    void getResources_authenticated_returnsPersistedPagedInventoryWithDeprecationHeader() throws Exception {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(authenticatedUser, null, Collections.emptyList())
         );
 
-        CloudResource s3 = new CloudResource();
-        s3.setId(UUID.randomUUID());
-        s3.setCloudConnectionId(connectionId);
-        s3.setProvider("AWS");
-        s3.setResourceType("S3_BUCKET");
-        s3.setExternalResourceId("infraxen-assets");
-        s3.setResourceName("infraxen-assets");
-        s3.setRegion("us-east-1");
-        s3.setStatus("ACTIVE");
-        s3.setDetails(Map.of("bucketRegion", "us-east-1"));
+        OffsetDateTime now = OffsetDateTime.now();
+        CloudResourceResponse s3 = new CloudResourceResponse(
+                UUID.randomUUID(),
+                connectionId,
+                "AWS",
+                "S3_BUCKET",
+                "infraxen-assets",
+                "infraxen-assets",
+                "us-east-1",
+                "ACTIVE",
+                "ACTIVE",
+                Map.of("bucketRegion", "us-east-1"),
+                now,
+                now,
+                now,
+                now,
+                now
+        );
 
-        when(resourceDiscoveryService.discoverResources(authenticatedUser.getId(), orgId, connectionId))
-                .thenReturn(List.of(s3));
+        PagedResponse<CloudResourceResponse> page = new PagedResponse<>(
+                List.of(s3), 0, 20, 1L, 1, true, true, false, false
+        );
+
+        when(cloudInventoryService.getConnectionInventory(
+                authenticatedUser.getId(),
+                orgId,
+                connectionId,
+                null,
+                null,
+                null,
+                null,
+                null,
+                0,
+                20,
+                "discoveredAt",
+                "desc"
+        )).thenReturn(page);
 
         mockMvc.perform(get("/api/organizations/" + orgId + "/cloud-connections/" + connectionId + "/resources"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].resourceType").value("S3_BUCKET"))
-                .andExpect(jsonPath("$[0].region").value("us-east-1"));
+                .andExpect(header().string("Deprecation", "true"))
+                .andExpect(jsonPath("$.content[0].resourceType").value("S3_BUCKET"))
+                .andExpect(jsonPath("$.content[0].region").value("us-east-1"))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    void getResources_emptyInventory_returnsEmptyPagedResponse() throws Exception {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(authenticatedUser, null, Collections.emptyList())
+        );
+
+        PagedResponse<CloudResourceResponse> empty = new PagedResponse<>(
+                List.of(), 0, 20, 0L, 0, true, true, false, false
+        );
+
+        when(cloudInventoryService.getConnectionInventory(
+                authenticatedUser.getId(),
+                orgId,
+                connectionId,
+                null,
+                null,
+                null,
+                null,
+                null,
+                0,
+                20,
+                "discoveredAt",
+                "desc"
+        )).thenReturn(empty);
+
+        mockMvc.perform(get("/api/organizations/" + orgId + "/cloud-connections/" + connectionId + "/resources"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isEmpty())
+                .andExpect(jsonPath("$.totalElements").value(0));
     }
 
     @Test
@@ -209,7 +267,7 @@ class CloudControllerTest {
         mockMvc.perform(get("/api/organizations/" + orgId + "/cloud-connections/" + connectionId + "/resources"))
                 .andExpect(status().isUnauthorized());
 
-        verifyNoInteractions(resourceDiscoveryService);
+        verifyNoInteractions(cloudInventoryService);
     }
 
     @Test

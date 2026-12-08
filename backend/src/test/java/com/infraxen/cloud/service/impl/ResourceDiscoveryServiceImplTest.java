@@ -124,6 +124,51 @@ class ResourceDiscoveryServiceImplTest {
     }
 
     @Test
+    void discoverResourcesForJob_transient5xxFailure_doesNotPersistTerminalFailedStatus() {
+        when(authorizationService.requireRole(userId, orgId, OrganizationRole.ADMIN))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.ADMIN));
+        when(cloudSyncPersistenceService.claimQueuedOrStartSync(syncRunId, connectionId, orgId, userId))
+                .thenReturn(new SyncStartResult(activeConnection, syncRunId));
+
+        when(awsEc2DiscoveryAdapter.discoverInstances(eq(activeConnection), any()))
+                .thenThrow(new IllegalStateException("Transient AWS timeout"));
+
+        try (MockedStatic<StsClient> stsMock = mockStsSuccess()) {
+            ResponseStatusException ex = assertThrows(
+                    ResponseStatusException.class,
+                    () -> discoveryService.discoverResourcesForJob(syncRunId, userId, orgId, connectionId)
+            );
+
+            assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
+            verify(cloudSyncPersistenceService, never()).markSyncFailed(any(), any(), any(), any());
+            verify(cloudSyncPersistenceService, never())
+                    .saveDiscoveredResourcesAndMarkSuccess(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    void discoverResourcesForJob_nonRetryable4xxFailure_marksSyncFailedImmediately() {
+        when(authorizationService.requireRole(userId, orgId, OrganizationRole.ADMIN))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.ADMIN));
+        when(cloudSyncPersistenceService.claimQueuedOrStartSync(syncRunId, connectionId, orgId, userId))
+                .thenReturn(new SyncStartResult(activeConnection, syncRunId));
+
+        when(awsEc2DiscoveryAdapter.discoverInstances(eq(activeConnection), any()))
+                .thenThrow(new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid AWS configuration"));
+
+        try (MockedStatic<StsClient> stsMock = mockStsSuccess()) {
+            ResponseStatusException ex = assertThrows(
+                    ResponseStatusException.class,
+                    () -> discoveryService.discoverResourcesForJob(syncRunId, userId, orgId, connectionId)
+            );
+
+            assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+            verify(cloudSyncPersistenceService).markSyncFailed(
+                    connectionId, orgId, syncRunId, "Invalid AWS configuration");
+        }
+    }
+
+    @Test
     void discoverResources_stsFailure_marksSyncFailedWithSanitizedMessage() {
         when(authorizationService.requireRole(userId, orgId, OrganizationRole.ADMIN))
                 .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.ADMIN));

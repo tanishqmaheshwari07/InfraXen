@@ -2,9 +2,12 @@ package com.infraxen.cloud.messaging;
 
 import com.infraxen.cloud.entity.CloudConnection;
 import com.infraxen.cloud.entity.CloudResource;
+import com.infraxen.cloud.entity.CloudSyncHistory;
 import com.infraxen.cloud.repository.CloudConnectionRepository;
+import com.infraxen.cloud.repository.CloudSyncHistoryRepository;
 import com.infraxen.cloud.service.impl.AwsEc2DiscoveryAdapter;
 import com.infraxen.cloud.service.impl.AwsS3DiscoveryAdapter;
+import com.infraxen.cloud.service.impl.CloudSyncPersistenceService;
 import com.infraxen.cloud.service.impl.ResourceDiscoveryServiceImpl;
 import com.infraxen.cloud.service.impl.ResourceDiscoveryTestSupport;
 
@@ -31,16 +34,25 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.web.server.ResponseStatusException;
 
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -75,6 +87,12 @@ class AsyncCloudDiscoveryIntegrationTest {
 
     @Autowired
     private CloudConnectionRepository cloudConnectionRepository;
+
+    @Autowired
+    private CloudSyncHistoryRepository cloudSyncHistoryRepository;
+
+    @Autowired
+    private CloudSyncPersistenceService cloudSyncPersistenceService;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -174,6 +192,25 @@ class AsyncCloudDiscoveryIntegrationTest {
                 .andExpect(jsonPath("$.totalElements").value(4))
                 .andExpect(jsonPath("$.content[0].lifecycleStatus").value("ACTIVE"));
 
+        // 1b. Legacy GET /api/organizations/{orgId}/cloud-connections/{connId}/resources is read-only:
+        // returns persisted paged inventory, does NOT invoke AWS discovery or create sync history
+        clearInvocations(resourceDiscoveryService);
+        mockMvc.perform(get("/api/organizations/{orgId}/cloud-connections/{connId}/resources", orgId, connectionId)
+                        .param("page", "0")
+                        .param("size", "2")
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Deprecation", "true"))
+                .andExpect(jsonPath("$.totalElements").value(4))
+                .andExpect(jsonPath("$.content.length()").value(2));
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                verify(resourceDiscoveryService, times(0)),
+                any(CloudConnection.class));
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/cloud-connections/{connId}/sync-history", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+
         // 2. Duplicate delivery safety: re-publish same jobId after SUCCESS
         clearInvocations(resourceDiscoveryService);
         UUID ownerId = createdUserIds.get(0);
@@ -216,6 +253,17 @@ class AsyncCloudDiscoveryIntegrationTest {
         // 4xx rejection dead-letters to DLQ; wait briefly so @AfterEach purge catches it
         rabbitTemplate.receive(CloudDiscoveryRabbitConfig.DISCOVERY_DLQ, 2000);
 
+        // 3b. Duplicate terminal FAILED job delivery: skips execution and stays FAILED
+        clearInvocations(resourceDiscoveryService);
+        String duplicateFailedPayload = objectMapper.writeValueAsString(
+                new CloudDiscoveryJobMessage(jobId2, ownerId, orgId, connectionId));
+        rabbitTemplate.convertAndSend(CloudDiscoveryRabbitConfig.DISCOVERY_QUEUE, duplicateFailedPayload);
+        waitForQueueMessageCount(CloudDiscoveryRabbitConfig.DISCOVERY_QUEUE, 0, Duration.ofSeconds(5));
+        Thread.sleep(300);
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                verify(resourceDiscoveryService, times(0)),
+                any(CloudConnection.class));
+
         mockMvc.perform(get("/api/v1/organizations/{orgId}/cloud-connections/{connId}/sync-history", orgId, connectionId)
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
@@ -226,6 +274,75 @@ class AsyncCloudDiscoveryIntegrationTest {
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(4));
+
+        // 3c. First 5xx failure followed by successful retry
+        clearInvocations(resourceDiscoveryService);
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                doThrow(SdkClientException.create("Transient network blip"))
+                        .doReturn(fakeCreds)
+                        .when(resourceDiscoveryService),
+                any(CloudConnection.class));
+
+        MvcResult retrySuccessResult1 = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        UUID jobId3 = UUID.fromString(objectMapper.readTree(retrySuccessResult1.getResponse().getContentAsString()).get("jobId").asText());
+        JsonNode run3 = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, jobId3, Duration.ofSeconds(15));
+        assertThat(run3.get("syncStatus").asText()).isEqualTo("SUCCESS");
+        assertThat(run3.get("errorSummary").isNull()).isTrue();
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                verify(resourceDiscoveryService, times(2)),
+                any(CloudConnection.class));
+
+        // 3d. Multiple (2) 5xx failures followed by successful 3rd attempt
+        clearInvocations(resourceDiscoveryService);
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                doThrow(SdkClientException.create("Transient error 1"))
+                        .doThrow(SdkClientException.create("Transient error 2"))
+                        .doReturn(fakeCreds)
+                        .when(resourceDiscoveryService),
+                any(CloudConnection.class));
+
+        MvcResult retrySuccessResult2 = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        UUID jobId4 = UUID.fromString(objectMapper.readTree(retrySuccessResult2.getResponse().getContentAsString()).get("jobId").asText());
+        JsonNode run4 = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, jobId4, Duration.ofSeconds(15));
+        assertThat(run4.get("syncStatus").asText()).isEqualTo("SUCCESS");
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                verify(resourceDiscoveryService, times(3)),
+                any(CloudConnection.class));
+
+        // 3e. All 3 attempts fail with 5xx -> retry exhaustion -> terminal FAILED + DLQ
+        clearInvocations(resourceDiscoveryService);
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                doThrow(SdkClientException.create("Persistent AWS outage"))
+                        .when(resourceDiscoveryService),
+                any(CloudConnection.class));
+
+        MvcResult exhaustedResult = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        UUID jobId5 = UUID.fromString(objectMapper.readTree(exhaustedResult.getResponse().getContentAsString()).get("jobId").asText());
+        JsonNode run5 = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, jobId5, Duration.ofSeconds(15));
+        assertThat(run5.get("syncStatus").asText()).isEqualTo("FAILED");
+        assertThat(run5.get("errorSummary").asText()).isEqualTo("AWS communication error during resource discovery");
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                verify(resourceDiscoveryService, times(3)),
+                any(CloudConnection.class));
+
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/cloud-connections/{connId}/sync-status", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.syncStatus").value("FAILED"))
+                .andExpect(jsonPath("$.syncError").value("AWS communication error during resource discovery"));
+
+        Message exhaustedDlq = rabbitTemplate.receive(CloudDiscoveryRabbitConfig.DISCOVERY_DLQ, 5000);
+        assertThat(exhaustedDlq).isNotNull();
+        assertThat(new String(exhaustedDlq.getBody(), StandardCharsets.UTF_8)).contains(jobId5.toString());
 
         // 4. Tenant isolation & error codes (401, 403, 404)
         String otherToken = registerAndLogin("Other " + suffix, "other-" + suffix + "@infraxen.test", "StrongPass#2026");
@@ -283,6 +400,210 @@ class AsyncCloudDiscoveryIntegrationTest {
 
         verify(resourceDiscoveryService, times(3))
                 .discoverResourcesForJob(eq(fakeJobId), eq(fakeUserId), eq(fakeOrgId), eq(fakeConnId));
+    }
+
+    @Test
+    void staleQueuedAndInProgressRecoveryAndConcurrentRecoverySafety() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String ownerToken = registerAndLogin("Stale Owner " + suffix, "stale-" + suffix + "@infraxen.test", "StrongPass#2026");
+        UUID orgId = createOrganization(ownerToken, "Stale Recovery Org " + suffix);
+        UUID connectionId = createActiveCloudConnection(ownerToken, orgId, "Stale AWS " + suffix, suffix);
+
+        AwsSessionCredentials fakeCreds = AwsSessionCredentials.create("AKIA_TEST", "SECRET_TEST", "TOKEN_TEST");
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                doReturn(fakeCreds).when(resourceDiscoveryService),
+                any(CloudConnection.class));
+        when(awsEc2DiscoveryAdapter.discoverInstances(any(), any()))
+                .thenReturn(List.of(mockResource(connectionId, "AWS", "EC2_INSTANCE", "i-stale-01", "node-1", "us-east-1", "running")));
+        when(awsEc2DiscoveryAdapter.discoverVpcs(any(), any())).thenReturn(List.of());
+        when(awsEc2DiscoveryAdapter.discoverVolumes(any(), any())).thenReturn(List.of());
+        when(awsS3DiscoveryAdapter.discoverBuckets(any(), any())).thenReturn(List.of());
+
+        // Seed an initial successful sync to establish inventory and lastSuccessfulSyncAt
+        MvcResult firstDiscover = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        UUID firstJobId = UUID.fromString(objectMapper.readTree(firstDiscover.getResponse().getContentAsString()).get("jobId").asText());
+        JsonNode firstRun = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, firstJobId, Duration.ofSeconds(10));
+        assertThat(firstRun.get("syncStatus").asText()).isEqualTo("SUCCESS");
+
+        CloudConnection connAfterFirst = cloudConnectionRepository.findById(connectionId).orElseThrow();
+        OffsetDateTime preservedSuccessAt = connAfterFirst.getLastSuccessfulSyncAt();
+        assertThat(preservedSuccessAt).isNotNull();
+
+        // Simulate an abandoned IN_PROGRESS run older than 15 minutes
+        CloudSyncHistory abandonedInProgress = new CloudSyncHistory();
+        abandonedInProgress.setCloudConnectionId(connectionId);
+        abandonedInProgress.setOrganizationId(orgId);
+        abandonedInProgress.setInitiatedByUserId(createdUserIds.get(0));
+        abandonedInProgress.setStartedAt(OffsetDateTime.now().minusMinutes(25));
+        abandonedInProgress.setSyncStatus("IN_PROGRESS");
+        UUID abandonedId = cloudSyncHistoryRepository.save(abandonedInProgress).getId();
+
+        connAfterFirst.setSyncStatus("IN_PROGRESS");
+        connAfterFirst.setLastSyncAttemptAt(OffsetDateTime.now().minusMinutes(20));
+        cloudConnectionRepository.save(connAfterFirst);
+
+        // Concurrent recovery attempts: only one should win, the other gets 409 CONFLICT
+        UUID ownerId = createdUserIds.get(0);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<String> attempt = () -> {
+                try {
+                    cloudSyncPersistenceService.markSyncQueued(connectionId, orgId, ownerId);
+                    return "WON";
+                } catch (ResponseStatusException ex) {
+                    return "CONFLICT_" + ex.getStatusCode().value();
+                }
+            };
+            List<Future<String>> futures = pool.invokeAll(List.of(attempt, attempt));
+            List<String> outcomes = List.of(
+                    futures.get(0).get(5, TimeUnit.SECONDS),
+                    futures.get(1).get(5, TimeUnit.SECONDS)
+            );
+            assertThat(outcomes).containsExactlyInAnyOrder("WON", "CONFLICT_409");
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // Old abandoned IN_PROGRESS row must now be FAILED with completedAt and safe summary
+        CloudSyncHistory recoveredOld = cloudSyncHistoryRepository.findById(abandonedId).orElseThrow();
+        assertThat(recoveredOld.getSyncStatus()).isEqualTo("FAILED");
+        assertThat(recoveredOld.getCompletedAt()).isNotNull();
+        assertThat(recoveredOld.getErrorSummary()).isEqualTo("Sync abandoned after stale lock timeout");
+
+        // Connection transitioned to QUEUED with lastSuccessfulSyncAt and inventory preserved
+        CloudConnection connRecovered = cloudConnectionRepository.findById(connectionId).orElseThrow();
+        assertThat(connRecovered.getSyncStatus()).isEqualTo("QUEUED");
+        assertThat(connRecovered.getLastSuccessfulSyncAt()).isEqualTo(preservedSuccessAt);
+
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/resources", orgId)
+                        .param("cloudConnectionId", connectionId.toString())
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    void lateFinishingStaleWorkerCannotMutateInventoryOrOverwriteNewerRun() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String ownerToken = registerAndLogin("Owner Ship " + suffix, "ownership-" + suffix + "@infraxen.test", "StrongPass#2026");
+        UUID orgId = createOrganization(ownerToken, "Ownership Org " + suffix);
+        UUID connectionId = createActiveCloudConnection(ownerToken, orgId, "Ownership AWS " + suffix, suffix);
+
+        AwsSessionCredentials fakeCreds = AwsSessionCredentials.create("AKIA_TEST", "SECRET_TEST", "TOKEN_TEST");
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                doReturn(fakeCreds).when(resourceDiscoveryService),
+                any(CloudConnection.class));
+
+        CountDownLatch oldWorkerInAws = new CountDownLatch(1);
+        CountDownLatch releaseOldWorker = new CountDownLatch(1);
+        AtomicInteger callSeq = new AtomicInteger(0);
+
+        when(awsEc2DiscoveryAdapter.discoverInstances(any(), any())).thenAnswer(inv -> {
+            if (callSeq.incrementAndGet() == 1) {
+                oldWorkerInAws.countDown();
+                assertThat(releaseOldWorker.await(15, TimeUnit.SECONDS)).isTrue();
+                return List.of(mockResource(connectionId, "AWS", "EC2_INSTANCE", "i-old-stale", "old-node", "us-east-1", "running"));
+            }
+            return List.of(mockResource(connectionId, "AWS", "EC2_INSTANCE", "i-new-active", "new-node", "us-east-1", "running"));
+        });
+        when(awsEc2DiscoveryAdapter.discoverVpcs(any(), any())).thenReturn(List.of());
+        when(awsEc2DiscoveryAdapter.discoverVolumes(any(), any())).thenReturn(List.of());
+        when(awsS3DiscoveryAdapter.discoverBuckets(any(), any())).thenReturn(List.of());
+
+        // 1. Old run starts discovery on a worker thread and pauses mid-AWS call (no DB lock held)
+        UUID ownerId = createdUserIds.get(0);
+        ExecutorService oldWorkerPool = Executors.newSingleThreadExecutor();
+        Future<?> oldWorkerFuture = oldWorkerPool.submit(() ->
+                resourceDiscoveryService.discoverResources(ownerId, orgId, connectionId));
+        assertThat(oldWorkerInAws.await(10, TimeUnit.SECONDS)).isTrue();
+
+        // 2. Age old run past 15-minute threshold so new run can take ownership
+        CloudConnection conn = cloudConnectionRepository.findById(connectionId).orElseThrow();
+        conn.setLastSyncAttemptAt(OffsetDateTime.now().minusMinutes(20));
+        cloudConnectionRepository.save(conn);
+
+        // 3. New run takes ownership via RabbitMQ and completes SUCCESS
+        MvcResult newDiscover = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        UUID newRunId = UUID.fromString(objectMapper.readTree(newDiscover.getResponse().getContentAsString()).get("jobId").asText());
+        JsonNode newRun = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, newRunId, Duration.ofSeconds(10));
+        assertThat(newRun.get("syncStatus").asText()).isEqualTo("SUCCESS");
+
+        // 4. Release old worker so it finishes AFTER new run succeeded
+        releaseOldWorker.countDown();
+        oldWorkerFuture.get(10, TimeUnit.SECONDS);
+        oldWorkerPool.shutdownNow();
+
+        // Old run remains FAILED, new run remains SUCCESS, connection remains SUCCESS
+        List<CloudSyncHistory> histories = cloudSyncHistoryRepository
+                .findAllByCloudConnectionIdAndOrganizationId(connectionId, orgId, org.springframework.data.domain.Pageable.unpaged())
+                .getContent();
+        CloudSyncHistory oldHistory = histories.stream()
+                .filter(h -> !h.getId().equals(newRunId))
+                .findFirst()
+                .orElseThrow();
+        UUID oldRunId = oldHistory.getId();
+        assertThat(oldHistory.getSyncStatus()).isEqualTo("FAILED");
+        assertThat(oldHistory.getErrorSummary()).isEqualTo("Sync abandoned after stale lock timeout");
+
+        CloudSyncHistory newHistory = cloudSyncHistoryRepository.findById(newRunId).orElseThrow();
+        assertThat(newHistory.getSyncStatus()).isEqualTo("SUCCESS");
+
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/cloud-connections/{connId}/sync-status", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.syncStatus").value("SUCCESS"));
+
+        // Inventory has ONLY new run's ACTIVE resource; old run's i-old-stale was rejected and i-new-active was NOT marked STALE
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/resources", orgId)
+                        .param("cloudConnectionId", connectionId.toString())
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].externalResourceId").value("i-new-active"))
+                .andExpect(jsonPath("$.content[0].lifecycleStatus").value("ACTIVE"));
+
+        // 5. Late failure from old run cannot overwrite new run's SUCCESS
+        cloudSyncPersistenceService.markSyncFailed(connectionId, orgId, oldRunId, "Late failure from old worker");
+        assertThat(cloudConnectionRepository.findById(connectionId).orElseThrow().getSyncStatus()).isEqualTo("SUCCESS");
+        assertThat(cloudConnectionRepository.findById(connectionId).orElseThrow().getSyncError()).isNull();
+
+        // 6. Repeated failure and stale recovery never leaves connection stuck in active state
+        OffsetDateTime preservedSuccessAt = cloudConnectionRepository.findById(connectionId).orElseThrow().getLastSuccessfulSyncAt();
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                doThrow(SdkClientException.create("Outage during recovery"))
+                        .when(resourceDiscoveryService),
+                any(CloudConnection.class));
+
+        MvcResult failAfterRecovery = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        UUID failRunId = UUID.fromString(objectMapper.readTree(failAfterRecovery.getResponse().getContentAsString()).get("jobId").asText());
+        JsonNode failRun = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, failRunId, Duration.ofSeconds(15));
+        assertThat(failRun.get("syncStatus").asText()).isEqualTo("FAILED");
+        rabbitTemplate.receive(CloudDiscoveryRabbitConfig.DISCOVERY_DLQ, 2000);
+
+        CloudConnection afterFailure = cloudConnectionRepository.findById(connectionId).orElseThrow();
+        assertThat(afterFailure.getSyncStatus()).isEqualTo("FAILED");
+        assertThat(afterFailure.getLastSuccessfulSyncAt()).isEqualTo(preservedSuccessAt);
+
+        // Connection is immediately eligible for another sync that succeeds
+        ResourceDiscoveryTestSupport.assumeCustomerRole(
+                doReturn(fakeCreds).when(resourceDiscoveryService),
+                any(CloudConnection.class));
+        MvcResult recoverSuccess = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        UUID recoverSuccessId = UUID.fromString(objectMapper.readTree(recoverSuccess.getResponse().getContentAsString()).get("jobId").asText());
+        JsonNode recoveredRun = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, recoverSuccessId, Duration.ofSeconds(10));
+        assertThat(recoveredRun.get("syncStatus").asText()).isEqualTo("SUCCESS");
     }
 
     private String registerAndLogin(String name, String email, String password) throws Exception {

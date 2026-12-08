@@ -22,6 +22,21 @@ public interface CloudInventoryService {
             String direction
     );
 
+    PagedResponse<CloudResourceResponse> getConnectionInventory(
+            UUID userId,
+            UUID organizationId,
+            UUID connectionId,
+            String resourceType,
+            String region,
+            String provider,
+            String lifecycleStatus,
+            Boolean staleOnly,
+            int page,
+            int size,
+            String sortBy,
+            String direction
+    );
+
     CloudResourceResponse getResourceDetails(
             UUID userId,
             UUID organizationId,

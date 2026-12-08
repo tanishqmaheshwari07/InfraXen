@@ -120,6 +120,47 @@ public class CloudInventoryServiceImpl implements CloudInventoryService {
 
     @Override
     @Transactional(readOnly = true)
+    public PagedResponse<CloudResourceResponse> getConnectionInventory(
+            UUID userId,
+            UUID organizationId,
+            UUID connectionId,
+            String resourceType,
+            String region,
+            String provider,
+            String lifecycleStatus,
+            Boolean staleOnly,
+            int page,
+            int size,
+            String sortBy,
+            String direction) {
+
+        authorizationService.requireMembership(userId, organizationId);
+
+        cloudConnectionRepository
+                .findByIdAndOrganizationId(connectionId, organizationId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Cloud connection not found"
+                ));
+
+        return getOrganizationInventory(
+                userId,
+                organizationId,
+                resourceType,
+                region,
+                connectionId,
+                provider,
+                lifecycleStatus,
+                staleOnly,
+                page,
+                size,
+                sortBy,
+                direction
+        );
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public CloudResourceResponse getResourceDetails(
             UUID userId,
             UUID organizationId,

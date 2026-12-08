@@ -64,7 +64,7 @@ class CloudInventoryControllerTest {
         CloudConnectionController connectionController =
                 new CloudConnectionController(cloudConnectionService, asyncCloudDiscoveryService);
         CloudResourceController legacyResourceController =
-                new CloudResourceController(resourceDiscoveryService);
+                new CloudResourceController(cloudInventoryService);
 
         mockMvc = MockMvcBuilders.standaloneSetup(
                         inventoryController,

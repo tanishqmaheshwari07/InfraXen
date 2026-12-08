@@ -17,6 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -28,6 +29,10 @@ public class CloudSyncPersistenceService {
 
     private static final int MAX_SYNC_ERROR_LENGTH = 500;
     private static final long STALE_IN_PROGRESS_MINUTES = 15;
+    private static final String STALE_LOCK_ERROR_SUMMARY =
+            "Sync abandoned after stale lock timeout";
+    private static final List<String> ACTIVE_SYNC_STATUSES =
+            List.of("QUEUED", "IN_PROGRESS");
 
     private final CloudConnectionRepository cloudConnectionRepository;
     private final CloudResourceRepository cloudResourceRepository;
@@ -129,6 +134,17 @@ public class CloudSyncPersistenceService {
             );
         }
 
+        // Re-check after acquiring PESSIMISTIC_WRITE lock in case stale recovery finalized it
+        historyOpt = cloudSyncHistoryRepository
+                .findByIdAndCloudConnectionIdAndOrganizationId(jobId, connectionId, organizationId);
+        if (historyOpt.isPresent()) {
+            CloudSyncHistory lockedHistory = historyOpt.get();
+            if ("SUCCESS".equals(lockedHistory.getSyncStatus())
+                    || "FAILED".equals(lockedHistory.getSyncStatus())) {
+                return new SyncStartResult(null, jobId, true);
+            }
+        }
+
         OffsetDateTime now = OffsetDateTime.now();
         connection.setSyncStatus("IN_PROGRESS");
         connection.setLastSyncAttemptAt(now);
@@ -166,6 +182,22 @@ public class CloudSyncPersistenceService {
                         HttpStatus.NOT_FOUND,
                         "Cloud connection not found"
                 ));
+
+        if (syncRunId == null) {
+            return Collections.emptyList();
+        }
+
+        var historyOpt = cloudSyncHistoryRepository
+                .findByIdAndCloudConnectionIdAndOrganizationId(syncRunId, connectionId, organizationId);
+        if (historyOpt.isPresent()) {
+            String currentStatus = historyOpt.get().getSyncStatus();
+            if ("FAILED".equals(currentStatus) || "SUCCESS".equals(currentStatus)) {
+                return Collections.emptyList();
+            }
+        }
+        if (isSupersededByAnotherActiveRun(connectionId, organizationId, syncRunId)) {
+            return Collections.emptyList();
+        }
 
         List<CloudResource> persistedResources = new ArrayList<>();
         Set<UUID> observedResourceIds = new HashSet<>();
@@ -267,26 +299,53 @@ public class CloudSyncPersistenceService {
         String truncatedError = truncate(safeError);
         OffsetDateTime failedAt = OffsetDateTime.now();
 
-        cloudConnectionRepository
-                .findByIdAndOrganizationIdForUpdate(connectionId, organizationId)
-                .ifPresent(connection -> {
-                    connection.setSyncStatus("FAILED");
-                    connection.setSyncError(truncatedError);
-                    cloudConnectionRepository.save(connection);
-                });
+        var connectionOpt = cloudConnectionRepository
+                .findByIdAndOrganizationIdForUpdate(connectionId, organizationId);
+
+        if (connectionOpt.isEmpty()) {
+            return;
+        }
 
         if (syncRunId != null) {
-            cloudSyncHistoryRepository
-                    .findByIdAndCloudConnectionIdAndOrganizationId(syncRunId, connectionId, organizationId)
-                    .ifPresent(history -> {
-                        if (!"SUCCESS".equals(history.getSyncStatus())) {
-                            history.setSyncStatus("FAILED");
-                            history.setCompletedAt(failedAt);
-                            history.setErrorSummary(truncatedError);
-                            cloudSyncHistoryRepository.save(history);
-                        }
-                    });
+            var historyOpt = cloudSyncHistoryRepository
+                    .findByIdAndCloudConnectionIdAndOrganizationId(syncRunId, connectionId, organizationId);
+            if (historyOpt.isPresent()) {
+                CloudSyncHistory history = historyOpt.get();
+                if ("SUCCESS".equals(history.getSyncStatus())
+                        || "FAILED".equals(history.getSyncStatus())) {
+                    return;
+                }
+                if (isSupersededByAnotherActiveRun(connectionId, organizationId, syncRunId)) {
+                    return;
+                }
+                history.setSyncStatus("FAILED");
+                history.setCompletedAt(failedAt);
+                history.setErrorSummary(truncatedError);
+                cloudSyncHistoryRepository.save(history);
+            } else if (isSupersededByAnotherActiveRun(connectionId, organizationId, syncRunId)) {
+                return;
+            }
         }
+
+        CloudConnection connection = connectionOpt.get();
+        connection.setSyncStatus("FAILED");
+        connection.setSyncError(truncatedError);
+        cloudConnectionRepository.save(connection);
+    }
+
+    private boolean isSupersededByAnotherActiveRun(
+            UUID connectionId,
+            UUID organizationId,
+            UUID syncRunId) {
+
+        List<CloudSyncHistory> activeRuns = cloudSyncHistoryRepository
+                .findAllByCloudConnectionIdAndOrganizationIdAndSyncStatusIn(
+                        connectionId,
+                        organizationId,
+                        ACTIVE_SYNC_STATUSES
+                );
+        return activeRuns.stream()
+                .anyMatch(run -> run.getId() != null && !run.getId().equals(syncRunId));
     }
 
     private CloudConnection loadActiveConnectionForSync(UUID connectionId, UUID organizationId) {
@@ -315,6 +374,19 @@ public class CloudSyncPersistenceService {
                         HttpStatus.CONFLICT,
                         "A cloud sync is already queued or in progress for this connection"
                 );
+            }
+
+            List<CloudSyncHistory> abandonedRuns = cloudSyncHistoryRepository
+                    .findAllByCloudConnectionIdAndOrganizationIdAndSyncStatusIn(
+                            connectionId,
+                            organizationId,
+                            ACTIVE_SYNC_STATUSES
+                    );
+            for (CloudSyncHistory abandoned : abandonedRuns) {
+                abandoned.setSyncStatus("FAILED");
+                abandoned.setCompletedAt(now);
+                abandoned.setErrorSummary(STALE_LOCK_ERROR_SUMMARY);
+                cloudSyncHistoryRepository.save(abandoned);
             }
         }
 

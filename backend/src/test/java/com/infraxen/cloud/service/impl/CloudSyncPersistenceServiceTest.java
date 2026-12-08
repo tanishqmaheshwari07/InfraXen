@@ -328,6 +328,201 @@ class CloudSyncPersistenceServiceTest {
         verifyNoInteractions(cloudResourceRepository);
     }
 
+    @Test
+    void markSyncQueued_staleQueuedRun_closesAbandonedHistoryAndPreservesLastSuccess() {
+        OffsetDateTime previousSuccess = OffsetDateTime.now().minusHours(2);
+        activeConnection.setSyncStatus("QUEUED");
+        activeConnection.setLastSyncAttemptAt(OffsetDateTime.now().minusMinutes(20));
+        activeConnection.setLastSuccessfulSyncAt(previousSuccess);
+
+        CloudSyncHistory abandoned = new CloudSyncHistory();
+        abandoned.setId(UUID.randomUUID());
+        abandoned.setCloudConnectionId(connectionId);
+        abandoned.setOrganizationId(orgId);
+        abandoned.setSyncStatus("QUEUED");
+
+        UUID newHistoryId = UUID.randomUUID();
+        when(cloudConnectionRepository.findByIdAndOrganizationIdForUpdate(connectionId, orgId))
+                .thenReturn(Optional.of(activeConnection));
+        when(cloudSyncHistoryRepository.findAllByCloudConnectionIdAndOrganizationIdAndSyncStatusIn(
+                connectionId, orgId, List.of("QUEUED", "IN_PROGRESS")))
+                .thenReturn(List.of(abandoned));
+        when(cloudConnectionRepository.save(any(CloudConnection.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(cloudSyncHistoryRepository.save(any(CloudSyncHistory.class)))
+                .thenAnswer(invocation -> {
+                    CloudSyncHistory h = invocation.getArgument(0);
+                    if (h.getId() == null) {
+                        h.setId(newHistoryId);
+                    }
+                    return h;
+                });
+
+        SyncStartResult result = syncPersistenceService.markSyncQueued(connectionId, orgId, userId);
+
+        assertEquals("FAILED", abandoned.getSyncStatus());
+        assertNotNull(abandoned.getCompletedAt());
+        assertEquals("Sync abandoned after stale lock timeout", abandoned.getErrorSummary());
+        assertEquals("QUEUED", result.connection().getSyncStatus());
+        assertEquals(previousSuccess, result.connection().getLastSuccessfulSyncAt());
+        assertEquals(newHistoryId, result.syncRunId());
+    }
+
+    @Test
+    void markSyncInProgress_freshQueuedRun_throwsConflictWithoutRecovering() {
+        activeConnection.setSyncStatus("QUEUED");
+        activeConnection.setLastSyncAttemptAt(OffsetDateTime.now().minusMinutes(5));
+
+        when(cloudConnectionRepository.findByIdAndOrganizationIdForUpdate(connectionId, orgId))
+                .thenReturn(Optional.of(activeConnection));
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> syncPersistenceService.markSyncInProgress(connectionId, orgId, userId)
+        );
+
+        assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+        verify(cloudConnectionRepository, never()).save(any());
+        verifyNoInteractions(cloudSyncHistoryRepository);
+    }
+
+    @Test
+    void saveDiscoveredResourcesAndMarkSuccess_abandonedRun_ignoredWithoutMutatingInventoryOrConnection() {
+        UUID abandonedRunId = UUID.randomUUID();
+        CloudSyncHistory abandoned = new CloudSyncHistory();
+        abandoned.setId(abandonedRunId);
+        abandoned.setSyncStatus("FAILED");
+
+        when(cloudConnectionRepository.findByIdAndOrganizationIdForUpdate(connectionId, orgId))
+                .thenReturn(Optional.of(activeConnection));
+        when(cloudSyncHistoryRepository.findByIdAndCloudConnectionIdAndOrganizationId(
+                abandonedRunId, connectionId, orgId))
+                .thenReturn(Optional.of(abandoned));
+
+        List<CloudResource> result = syncPersistenceService.saveDiscoveredResourcesAndMarkSuccess(
+                connectionId, orgId, abandonedRunId, List.of(buildIncoming("EC2_INSTANCE", "i-1", "n", "running")));
+
+        assertTrue(result.isEmpty());
+        verifyNoInteractions(cloudResourceRepository);
+        verify(cloudConnectionRepository, never()).save(any());
+        verify(cloudSyncHistoryRepository, never()).save(any());
+    }
+
+    @Test
+    void markSyncFailed_alreadyAbandonedRun_doesNotOverwriteNewerActiveConnectionStatus() {
+        UUID abandonedRunId = UUID.randomUUID();
+        activeConnection.setSyncStatus("IN_PROGRESS");
+        activeConnection.setSyncError(null);
+
+        CloudSyncHistory abandoned = new CloudSyncHistory();
+        abandoned.setId(abandonedRunId);
+        abandoned.setSyncStatus("FAILED");
+
+        when(cloudConnectionRepository.findByIdAndOrganizationIdForUpdate(connectionId, orgId))
+                .thenReturn(Optional.of(activeConnection));
+        when(cloudSyncHistoryRepository.findByIdAndCloudConnectionIdAndOrganizationId(
+                abandonedRunId, connectionId, orgId))
+                .thenReturn(Optional.of(abandoned));
+
+        syncPersistenceService.markSyncFailed(connectionId, orgId, abandonedRunId, "Late worker error");
+
+        assertEquals("IN_PROGRESS", activeConnection.getSyncStatus());
+        assertNull(activeConnection.getSyncError());
+        verify(cloudConnectionRepository, never()).save(any());
+        verify(cloudSyncHistoryRepository, never()).save(any());
+    }
+
+    @Test
+    void saveDiscoveredResourcesAndMarkSuccess_supersededByNewerActiveRun_rejected() {
+        UUID oldRunId = UUID.randomUUID();
+        UUID newerRunId = UUID.randomUUID();
+
+        CloudSyncHistory oldRun = new CloudSyncHistory();
+        oldRun.setId(oldRunId);
+        oldRun.setSyncStatus("IN_PROGRESS");
+
+        CloudSyncHistory newerRun = new CloudSyncHistory();
+        newerRun.setId(newerRunId);
+        newerRun.setSyncStatus("IN_PROGRESS");
+
+        when(cloudConnectionRepository.findByIdAndOrganizationIdForUpdate(connectionId, orgId))
+                .thenReturn(Optional.of(activeConnection));
+        when(cloudSyncHistoryRepository.findByIdAndCloudConnectionIdAndOrganizationId(
+                oldRunId, connectionId, orgId))
+                .thenReturn(Optional.of(oldRun));
+        when(cloudSyncHistoryRepository.findAllByCloudConnectionIdAndOrganizationIdAndSyncStatusIn(
+                connectionId, orgId, List.of("QUEUED", "IN_PROGRESS")))
+                .thenReturn(List.of(newerRun));
+
+        List<CloudResource> result = syncPersistenceService.saveDiscoveredResourcesAndMarkSuccess(
+                connectionId, orgId, oldRunId, List.of(buildIncoming("EC2_INSTANCE", "i-old", "old", "running")));
+
+        assertTrue(result.isEmpty());
+        verifyNoInteractions(cloudResourceRepository);
+        verify(cloudConnectionRepository, never()).save(any());
+    }
+
+    @Test
+    void markSyncFailed_alreadyAbandonedRun_doesNotOverwriteNewerFailedConnectionError() {
+        UUID abandonedRunId = UUID.randomUUID();
+        OffsetDateTime preservedSuccess = OffsetDateTime.now().minusHours(1);
+        activeConnection.setSyncStatus("FAILED");
+        activeConnection.setSyncError("Newer run failure");
+        activeConnection.setLastSuccessfulSyncAt(preservedSuccess);
+
+        CloudSyncHistory abandoned = new CloudSyncHistory();
+        abandoned.setId(abandonedRunId);
+        abandoned.setSyncStatus("FAILED");
+
+        when(cloudConnectionRepository.findByIdAndOrganizationIdForUpdate(connectionId, orgId))
+                .thenReturn(Optional.of(activeConnection));
+        when(cloudSyncHistoryRepository.findByIdAndCloudConnectionIdAndOrganizationId(
+                abandonedRunId, connectionId, orgId))
+                .thenReturn(Optional.of(abandoned));
+
+        syncPersistenceService.markSyncFailed(connectionId, orgId, abandonedRunId, "Late old worker failure");
+
+        assertEquals("FAILED", activeConnection.getSyncStatus());
+        assertEquals("Newer run failure", activeConnection.getSyncError());
+        assertEquals(preservedSuccess, activeConnection.getLastSuccessfulSyncAt());
+        verify(cloudConnectionRepository, never()).save(any());
+    }
+
+    @Test
+    void saveDiscoveredResourcesAndMarkSuccess_emptyDiscovery_marksActiveResourcesStaleWithoutDeleting() {
+        UUID syncRunId = UUID.randomUUID();
+        CloudResource existingActive = buildExisting("EC2_INSTANCE", "i-existing", "ACTIVE", OffsetDateTime.now().minusDays(1));
+        CloudSyncHistory history = new CloudSyncHistory();
+        history.setId(syncRunId);
+        history.setSyncStatus("IN_PROGRESS");
+
+        when(cloudConnectionRepository.findByIdAndOrganizationIdForUpdate(connectionId, orgId))
+                .thenReturn(Optional.of(activeConnection));
+        when(cloudSyncHistoryRepository.findByIdAndCloudConnectionIdAndOrganizationId(
+                syncRunId, connectionId, orgId))
+                .thenReturn(Optional.of(history));
+        when(cloudResourceRepository.findAllByCloudConnectionId(connectionId))
+                .thenReturn(List.of(existingActive));
+        when(cloudResourceRepository.save(any(CloudResource.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(cloudConnectionRepository.save(any(CloudConnection.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(cloudSyncHistoryRepository.save(any(CloudSyncHistory.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        List<CloudResource> persisted = syncPersistenceService.saveDiscoveredResourcesAndMarkSuccess(
+                connectionId, orgId, syncRunId, List.of());
+
+        assertTrue(persisted.isEmpty());
+        assertEquals("STALE", existingActive.getLifecycleStatus());
+        assertEquals("SUCCESS", activeConnection.getSyncStatus());
+        assertNotNull(activeConnection.getLastSuccessfulSyncAt());
+        assertEquals(0, history.getDiscoveredCount());
+        assertEquals(1, history.getStaleCount());
+        verify(cloudResourceRepository, never()).delete(any());
+        verify(cloudResourceRepository, never()).deleteAll(any());
+    }
+
     private CloudResource buildExisting(String type, String externalId, String lifecycleStatus, OffsetDateTime createdAt) {
         CloudResource r = new CloudResource();
         r.setId(UUID.randomUUID());

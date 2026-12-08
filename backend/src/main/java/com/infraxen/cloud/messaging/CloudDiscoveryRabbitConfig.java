@@ -9,7 +9,6 @@ import org.springframework.amqp.rabbit.annotation.EnableRabbit;
 import org.springframework.amqp.rabbit.config.RetryInterceptorBuilder;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
-import org.springframework.amqp.rabbit.retry.RejectAndDontRequeueRecoverer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -59,7 +58,8 @@ public class CloudDiscoveryRabbitConfig {
 
     @Bean
     public SimpleRabbitListenerContainerFactory cloudDiscoveryListenerFactory(
-            ConnectionFactory connectionFactory) {
+            ConnectionFactory connectionFactory,
+            CloudDiscoveryMessageRecoverer cloudDiscoveryMessageRecoverer) {
 
         SimpleRabbitListenerContainerFactory factory =
                 new SimpleRabbitListenerContainerFactory();
@@ -70,7 +70,7 @@ public class CloudDiscoveryRabbitConfig {
                 RetryInterceptorBuilder.stateless()
                         .maxRetries(2)
                         .backOffOptions(1000L, 2.0, 4000L)
-                        .recoverer(new RejectAndDontRequeueRecoverer())
+                        .recoverer(cloudDiscoveryMessageRecoverer)
                         .build()
         );
 

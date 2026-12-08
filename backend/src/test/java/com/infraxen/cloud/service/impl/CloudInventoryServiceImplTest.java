@@ -217,6 +217,50 @@ class CloudInventoryServiceImplTest {
         );
     }
 
+    @Test
+    void getConnectionInventory_validMemberAndConnection_returnsPagedResources() {
+        CloudConnection conn = new CloudConnection();
+        conn.setId(connectionId);
+        conn.setOrganizationId(orgId);
+
+        CloudResource s3 = buildResource("S3_BUCKET", "bucket-1", "us-east-1");
+        Page<CloudResource> page = new PageImpl<>(List.of(s3), PageRequest.of(0, 20), 1);
+
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudConnectionRepository.findByIdAndOrganizationId(connectionId, orgId))
+                .thenReturn(Optional.of(conn));
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), eq(connectionId), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(page);
+        when(cloudConnectionRepository.findAllByOrganizationId(orgId))
+                .thenReturn(List.of(conn));
+
+        PagedResponse<CloudResourceResponse> response = cloudInventoryService.getConnectionInventory(
+                userId, orgId, connectionId, null, null, null, null, null, 0, 20, "discoveredAt", "desc");
+
+        assertEquals(1, response.content().size());
+        assertEquals("bucket-1", response.content().get(0).externalResourceId());
+    }
+
+    @Test
+    void getConnectionInventory_missingOrCrossOrgConnection_throwsNotFound() {
+        UUID foreignConnId = UUID.randomUUID();
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudConnectionRepository.findByIdAndOrganizationId(foreignConnId, orgId))
+                .thenReturn(Optional.empty());
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudInventoryService.getConnectionInventory(
+                        userId, orgId, foreignConnId, null, null, null, null, null, 0, 20, "discoveredAt", "desc")
+        );
+
+        assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
+        verifyNoInteractions(cloudResourceRepository);
+    }
+
     private CloudResource buildResource(String type, String externalId, String region) {
         CloudResource resource = new CloudResource();
         resource.setId(UUID.randomUUID());

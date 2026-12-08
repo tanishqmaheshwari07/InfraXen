@@ -60,18 +60,39 @@ public class ResourceDiscoveryServiceImpl
             UUID organizationId,
             UUID cloudConnectionId) {
 
-        authorizationService.requireRole(
-                userId,
-                organizationId,
-                OrganizationRole.ADMIN
-        );
+        boolean isAsyncJob = jobId != null;
 
-        SyncStartResult syncStart = cloudSyncPersistenceService.claimQueuedOrStartSync(
-                jobId,
-                cloudConnectionId,
-                organizationId,
-                userId
-        );
+        try {
+            authorizationService.requireRole(
+                    userId,
+                    organizationId,
+                    OrganizationRole.ADMIN
+            );
+        } catch (ResponseStatusException exception) {
+            if (isAsyncJob && exception.getStatusCode().is4xxClientError()) {
+                cloudSyncPersistenceService.markSyncFailed(
+                        cloudConnectionId, organizationId, jobId, sanitizeErrorMessage(exception));
+            }
+            throw exception;
+        }
+
+        SyncStartResult syncStart;
+        try {
+            syncStart = cloudSyncPersistenceService.claimQueuedOrStartSync(
+                    jobId,
+                    cloudConnectionId,
+                    organizationId,
+                    userId
+            );
+        } catch (ResponseStatusException exception) {
+            if (isAsyncJob
+                    && exception.getStatusCode().is4xxClientError()
+                    && exception.getStatusCode().value() != HttpStatus.NOT_FOUND.value()) {
+                cloudSyncPersistenceService.markSyncFailed(
+                        cloudConnectionId, organizationId, jobId, sanitizeErrorMessage(exception));
+            }
+            throw exception;
+        }
 
         if (syncStart.alreadyCompleted()) {
             logger.info("Skipping duplicate cloud discovery delivery for already completed job={} organization={} connection={}",
@@ -108,22 +129,33 @@ public class ResourceDiscoveryServiceImpl
 
         } catch (ResponseStatusException exception) {
             String safeError = sanitizeErrorMessage(exception);
-            cloudSyncPersistenceService.markSyncFailed(
-                    cloudConnectionId, organizationId, syncRunId, safeError);
-            logger.error("Cloud sync failed for organization={} connection={} syncRunId={} reason={}",
-                    organizationId, cloudConnectionId, syncRunId, safeError);
+            if (!isAsyncJob || exception.getStatusCode().is4xxClientError()) {
+                cloudSyncPersistenceService.markSyncFailed(
+                        cloudConnectionId, organizationId, syncRunId, safeError);
+                logger.error("Cloud sync failed for organization={} connection={} syncRunId={} reason={}",
+                        organizationId, cloudConnectionId, syncRunId, safeError);
+            } else {
+                logger.warn("Transient cloud sync error for organization={} connection={} syncRunId={} reason={}",
+                        organizationId, cloudConnectionId, syncRunId, safeError);
+            }
             throw exception;
 
         } catch (Exception exception) {
             String safeError = sanitizeErrorMessage(exception);
-            cloudSyncPersistenceService.markSyncFailed(
-                    cloudConnectionId, organizationId, syncRunId, safeError);
-            logger.error("Cloud sync failed for organization={} connection={} syncRunId={} reason={}",
-                    organizationId, cloudConnectionId, syncRunId, safeError);
-
             HttpStatus status = isPersistenceFailure(exception)
                     ? HttpStatus.INTERNAL_SERVER_ERROR
                     : HttpStatus.BAD_GATEWAY;
+
+            if (!isAsyncJob) {
+                cloudSyncPersistenceService.markSyncFailed(
+                        cloudConnectionId, organizationId, syncRunId, safeError);
+                logger.error("Cloud sync failed for organization={} connection={} syncRunId={} reason={}",
+                        organizationId, cloudConnectionId, syncRunId, safeError);
+            } else {
+                logger.warn("Transient cloud sync error for organization={} connection={} syncRunId={} reason={}",
+                        organizationId, cloudConnectionId, syncRunId, safeError);
+            }
+
             throw new ResponseStatusException(status, safeError);
         }
     }
