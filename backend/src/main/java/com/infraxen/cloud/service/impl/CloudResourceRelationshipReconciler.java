@@ -20,7 +20,15 @@ import java.util.UUID;
 public class CloudResourceRelationshipReconciler {
 
     public static final String REL_RUNS_IN_VPC = "RUNS_IN_VPC";
+    public static final String REL_LOCATED_IN_SUBNET = "LOCATED_IN_SUBNET";
+    public static final String REL_USES_SECURITY_GROUP = "USES_SECURITY_GROUP";
+    public static final String REL_BELONGS_TO_VPC = "BELONGS_TO_VPC";
     public static final String REL_ATTACHED_VOLUME = "ATTACHED_VOLUME";
+    public static final String REL_ATTACHED_TO_INSTANCE = "ATTACHED_TO_INSTANCE";
+    public static final String REL_ASSOCIATED_WITH_SUBNET = "ASSOCIATED_WITH_SUBNET";
+    public static final String REL_ATTACHED_TO_VPC = "ATTACHED_TO_VPC";
+    public static final String REL_ROUTES_TO_GATEWAY = "ROUTES_TO_GATEWAY";
+    public static final String REL_ROUTES_TO_NAT_GATEWAY = "ROUTES_TO_NAT_GATEWAY";
 
     private final CloudResourceRelationshipRepository relationshipRepository;
 
@@ -41,7 +49,11 @@ public class CloudResourceRelationshipReconciler {
         }
 
         Map<String, CloudResource> activeVpcsByExternalId = new HashMap<>();
+        Map<String, CloudResource> activeSubnetsByExternalId = new HashMap<>();
+        Map<String, CloudResource> activeSecurityGroupsByExternalId = new HashMap<>();
         Map<String, CloudResource> activeInstancesByExternalId = new HashMap<>();
+        Map<String, CloudResource> activeIgwsByExternalId = new HashMap<>();
+        Map<String, CloudResource> activeNatsByExternalId = new HashMap<>();
         List<CloudResource> activeResources = new ArrayList<>();
 
         for (CloudResource resource : connectionResources) {
@@ -53,10 +65,14 @@ public class CloudResourceRelationshipReconciler {
             }
             activeResources.add(resource);
 
-            if ("VPC".equals(resource.getResourceType())) {
-                activeVpcsByExternalId.put(resource.getExternalResourceId(), resource);
-            } else if ("EC2_INSTANCE".equals(resource.getResourceType())) {
-                activeInstancesByExternalId.put(resource.getExternalResourceId(), resource);
+            switch (resource.getResourceType()) {
+                case "VPC" -> activeVpcsByExternalId.put(resource.getExternalResourceId(), resource);
+                case "SUBNET" -> activeSubnetsByExternalId.put(resource.getExternalResourceId(), resource);
+                case "SECURITY_GROUP" -> activeSecurityGroupsByExternalId.put(resource.getExternalResourceId(), resource);
+                case "EC2_INSTANCE" -> activeInstancesByExternalId.put(resource.getExternalResourceId(), resource);
+                case "INTERNET_GATEWAY" -> activeIgwsByExternalId.put(resource.getExternalResourceId(), resource);
+                case "NAT_GATEWAY" -> activeNatsByExternalId.put(resource.getExternalResourceId(), resource);
+                default -> { }
             }
         }
 
@@ -67,34 +83,62 @@ public class CloudResourceRelationshipReconciler {
                     ? Map.of()
                     : resource.getDetails();
 
-            if ("EC2_INSTANCE".equals(resource.getResourceType())) {
-                Object vpcIdObj = details.get("vpcId");
-                if (vpcIdObj instanceof String vpcId && !vpcId.isBlank()) {
-                    CloudResource targetVpc = activeVpcsByExternalId.get(vpcId.trim());
-                    if (targetVpc != null && !resource.getId().equals(targetVpc.getId())) {
-                        desiredEdges.put(
-                                new EdgeKey(resource.getId(), targetVpc.getId(), REL_RUNS_IN_VPC),
-                                Map.of("vpcId", vpcId.trim())
-                        );
-                    }
+            switch (resource.getResourceType()) {
+                case "EC2_INSTANCE" -> {
+                    addSingleTargetEdge(desiredEdges, resource, activeVpcsByExternalId,
+                            details.get("vpcId"), REL_RUNS_IN_VPC, "vpcId");
+                    addSingleTargetEdge(desiredEdges, resource, activeSubnetsByExternalId,
+                            details.get("subnetId"), REL_LOCATED_IN_SUBNET, "subnetId");
+                    addCollectionTargetEdges(desiredEdges, resource, activeSecurityGroupsByExternalId,
+                            details.get("securityGroupIds"), REL_USES_SECURITY_GROUP, "securityGroupId");
                 }
-            } else if ("EBS_VOLUME".equals(resource.getResourceType())) {
-                Object attachedObj = details.get("attachedInstanceIds");
-                if (attachedObj instanceof Collection<?> attachedIds) {
-                    for (Object idObj : attachedIds) {
-                        if (idObj instanceof String instanceId && !instanceId.isBlank()) {
-                            CloudResource sourceInstance = activeInstancesByExternalId.get(instanceId.trim());
-                            if (sourceInstance != null && !sourceInstance.getId().equals(resource.getId())) {
-                                Map<String, Object> edgeMetadata = new LinkedHashMap<>();
-                                edgeMetadata.put("volumeId", resource.getExternalResourceId());
-                                desiredEdges.put(
-                                        new EdgeKey(sourceInstance.getId(), resource.getId(), REL_ATTACHED_VOLUME),
-                                        edgeMetadata
-                                );
+                case "SUBNET" -> addSingleTargetEdge(desiredEdges, resource, activeVpcsByExternalId,
+                        details.get("vpcId"), REL_BELONGS_TO_VPC, "vpcId");
+                case "SECURITY_GROUP" -> addSingleTargetEdge(desiredEdges, resource, activeVpcsByExternalId,
+                        details.get("vpcId"), REL_BELONGS_TO_VPC, "vpcId");
+                case "EBS_VOLUME" -> {
+                    Object attachedObj = details.get("attachedInstanceIds");
+                    if (attachedObj instanceof Collection<?> attachedIds) {
+                        for (Object idObj : attachedIds) {
+                            if (idObj instanceof String instanceId && !instanceId.isBlank()) {
+                                CloudResource sourceInstance = activeInstancesByExternalId.get(instanceId.trim());
+                                if (sourceInstance != null && !sourceInstance.getId().equals(resource.getId())) {
+                                    desiredEdges.put(
+                                            new EdgeKey(sourceInstance.getId(), resource.getId(), REL_ATTACHED_VOLUME),
+                                            Map.of("volumeId", resource.getExternalResourceId())
+                                    );
+                                }
                             }
                         }
                     }
                 }
+                case "NETWORK_INTERFACE" -> {
+                    addSingleTargetEdge(desiredEdges, resource, activeInstancesByExternalId,
+                            details.get("attachedInstanceId"), REL_ATTACHED_TO_INSTANCE, "instanceId");
+                    addSingleTargetEdge(desiredEdges, resource, activeSubnetsByExternalId,
+                            details.get("subnetId"), REL_LOCATED_IN_SUBNET, "subnetId");
+                    addSingleTargetEdge(desiredEdges, resource, activeVpcsByExternalId,
+                            details.get("vpcId"), REL_BELONGS_TO_VPC, "vpcId");
+                    addCollectionTargetEdges(desiredEdges, resource, activeSecurityGroupsByExternalId,
+                            details.get("securityGroupIds"), REL_USES_SECURITY_GROUP, "securityGroupId");
+                }
+                case "ROUTE_TABLE" -> {
+                    addSingleTargetEdge(desiredEdges, resource, activeVpcsByExternalId,
+                            details.get("vpcId"), REL_BELONGS_TO_VPC, "vpcId");
+                    addCollectionTargetEdges(desiredEdges, resource, activeSubnetsByExternalId,
+                            details.get("associatedSubnetIds"), REL_ASSOCIATED_WITH_SUBNET, "subnetId");
+                    extractRouteTargetEdges(desiredEdges, resource, details.get("routes"),
+                            activeIgwsByExternalId, activeNatsByExternalId);
+                }
+                case "INTERNET_GATEWAY" -> addCollectionTargetEdges(desiredEdges, resource, activeVpcsByExternalId,
+                        details.get("attachedVpcIds"), REL_ATTACHED_TO_VPC, "vpcId");
+                case "NAT_GATEWAY" -> {
+                    addSingleTargetEdge(desiredEdges, resource, activeVpcsByExternalId,
+                            details.get("vpcId"), REL_BELONGS_TO_VPC, "vpcId");
+                    addSingleTargetEdge(desiredEdges, resource, activeSubnetsByExternalId,
+                            details.get("subnetId"), REL_LOCATED_IN_SUBNET, "subnetId");
+                }
+                default -> { }
             }
         }
 
@@ -146,6 +190,62 @@ public class CloudResourceRelationshipReconciler {
 
         if (!toSave.isEmpty()) {
             relationshipRepository.saveAll(toSave);
+        }
+    }
+
+    private void addSingleTargetEdge(
+            Map<EdgeKey, Map<String, Object>> desiredEdges,
+            CloudResource source,
+            Map<String, CloudResource> targetsByExternalId,
+            Object externalIdObj,
+            String relationshipType,
+            String metadataKey) {
+
+        if (externalIdObj instanceof String externalId && !externalId.isBlank()) {
+            String trimmed = externalId.trim();
+            CloudResource target = targetsByExternalId.get(trimmed);
+            if (target != null && !source.getId().equals(target.getId())) {
+                desiredEdges.put(
+                        new EdgeKey(source.getId(), target.getId(), relationshipType),
+                        Map.of(metadataKey, trimmed)
+                );
+            }
+        }
+    }
+
+    private void addCollectionTargetEdges(
+            Map<EdgeKey, Map<String, Object>> desiredEdges,
+            CloudResource source,
+            Map<String, CloudResource> targetsByExternalId,
+            Object collectionObj,
+            String relationshipType,
+            String metadataKey) {
+
+        if (collectionObj instanceof Collection<?> items) {
+            for (Object item : items) {
+                addSingleTargetEdge(desiredEdges, source, targetsByExternalId, item, relationshipType, metadataKey);
+            }
+        }
+    }
+
+    private void extractRouteTargetEdges(
+            Map<EdgeKey, Map<String, Object>> desiredEdges,
+            CloudResource routeTable,
+            Object routesObj,
+            Map<String, CloudResource> activeIgwsByExternalId,
+            Map<String, CloudResource> activeNatsByExternalId) {
+
+        if (!(routesObj instanceof Collection<?> routes)) {
+            return;
+        }
+        for (Object routeObj : routes) {
+            if (!(routeObj instanceof Map<?, ?> routeMap)) {
+                continue;
+            }
+            addSingleTargetEdge(desiredEdges, routeTable, activeIgwsByExternalId,
+                    routeMap.get("gatewayId"), REL_ROUTES_TO_GATEWAY, "gatewayId");
+            addSingleTargetEdge(desiredEdges, routeTable, activeNatsByExternalId,
+                    routeMap.get("natGatewayId"), REL_ROUTES_TO_NAT_GATEWAY, "natGatewayId");
         }
     }
 }

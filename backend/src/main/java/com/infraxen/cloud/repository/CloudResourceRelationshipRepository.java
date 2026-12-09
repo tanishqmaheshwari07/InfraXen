@@ -22,6 +22,18 @@ public interface CloudResourceRelationshipRepository
             FROM CloudResourceRelationship rel
             WHERE rel.organizationId = :organizationId
               AND (:cloudConnectionId IS NULL OR rel.cloudConnectionId = :cloudConnectionId)
+            ORDER BY rel.createdAt ASC
+            """)
+    List<CloudResourceRelationship> findAllByOrganizationIdAndOptionalCloudConnectionId(
+            @Param("organizationId") UUID organizationId,
+            @Param("cloudConnectionId") UUID cloudConnectionId
+    );
+
+    @Query("""
+            SELECT rel
+            FROM CloudResourceRelationship rel
+            WHERE rel.organizationId = :organizationId
+              AND (:cloudConnectionId IS NULL OR rel.cloudConnectionId = :cloudConnectionId)
               AND rel.sourceResourceId IN :nodeIds
               AND rel.targetResourceId IN :nodeIds
             ORDER BY rel.createdAt ASC

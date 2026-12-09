@@ -203,12 +203,15 @@ class CloudInventoryControllerTest {
         CloudResourceGraphResponse graph = new CloudResourceGraphResponse(
                 orgId,
                 connectionId,
+                "ACTIVE",
                 2,
                 1,
                 false,
+                Map.of("EC2_INSTANCE", 1, "VPC", 1),
+                Map.of("ACTIVE", 2),
                 List.of(
-                        new CloudResourceGraphNodeResponse(ec2Id, connectionId, "AWS", "EC2_INSTANCE", "i-1", "web", "us-east-1", "running", "ACTIVE"),
-                        new CloudResourceGraphNodeResponse(vpcId, connectionId, "AWS", "VPC", "vpc-1", "main", "us-east-1", "available", "ACTIVE")
+                        new CloudResourceGraphNodeResponse(ec2Id, connectionId, "AWS", "EC2_INSTANCE", "i-1", "web", "us-east-1", "running", "ACTIVE", Map.of("instanceType", "t3.micro")),
+                        new CloudResourceGraphNodeResponse(vpcId, connectionId, "AWS", "VPC", "vpc-1", "main", "us-east-1", "available", "ACTIVE", Map.of("cidrBlock", "10.0.0.0/16"))
                 ),
                 List.of(
                         new CloudResourceGraphEdgeResponse(UUID.randomUUID(), connectionId, ec2Id, vpcId, "RUNS_IN_VPC", Map.of("vpcId", "vpc-1"))
@@ -221,9 +224,74 @@ class CloudInventoryControllerTest {
         mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/graph")
                         .param("cloudConnectionId", connectionId.toString()))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lifecycleFilter").value("ACTIVE"))
                 .andExpect(jsonPath("$.nodeCount").value(2))
                 .andExpect(jsonPath("$.edgeCount").value(1))
+                .andExpect(jsonPath("$.countsByResourceType.EC2_INSTANCE").value(1))
+                .andExpect(jsonPath("$.countsByLifecycleStatus.ACTIVE").value(2))
+                .andExpect(jsonPath("$.nodes[0].details.instanceType").value("t3.micro"))
                 .andExpect(jsonPath("$.edges[0].relationshipType").value("RUNS_IN_VPC"));
+
+        verifyNoInteractions(resourceDiscoveryService);
+    }
+
+    @Test
+    void getResourceGraph_explicitLifecycleStatus_passesFilterToService() throws Exception {
+        authenticate();
+
+        UUID deletedId = UUID.randomUUID();
+        CloudResourceGraphResponse graph = new CloudResourceGraphResponse(
+                orgId,
+                connectionId,
+                1,
+                0,
+                false,
+                List.of(new CloudResourceGraphNodeResponse(
+                        deletedId, connectionId, "AWS", "EC2_INSTANCE", "i-del", "old-box", "ap-south-1", "terminated", "DELETED"
+                )),
+                List.of()
+        );
+
+        when(cloudInventoryService.getResourceGraph(authenticatedUser.getId(), orgId, connectionId, "DELETED", 500))
+                .thenReturn(graph);
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/graph")
+                        .param("cloudConnectionId", connectionId.toString())
+                        .param("lifecycleStatus", "DELETED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nodeCount").value(1))
+                .andExpect(jsonPath("$.nodes[0].lifecycleStatus").value("DELETED"));
+
+        verifyNoInteractions(resourceDiscoveryService);
+    }
+
+    @Test
+    void validateResourceGraph_validAndUnauthenticated_returnsValidationSummaryOrUnauthorized() throws Exception {
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/graph/validate"))
+                .andExpect(status().isUnauthorized());
+
+        authenticate();
+
+        var response = new com.infraxen.cloud.dto.CloudResourceGraphValidationResponse(
+                orgId,
+                connectionId,
+                "ACTIVE",
+                5,
+                4,
+                0,
+                Map.of(),
+                Map.of(),
+                List.of()
+        );
+        when(cloudInventoryService.validateResourceGraph(authenticatedUser.getId(), orgId, connectionId, null))
+                .thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/graph/validate")
+                        .param("cloudConnectionId", connectionId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalNodesEvaluated").value(5))
+                .andExpect(jsonPath("$.totalRelationshipsEvaluated").value(4))
+                .andExpect(jsonPath("$.totalFindings").value(0));
 
         verifyNoInteractions(resourceDiscoveryService);
     }

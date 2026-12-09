@@ -289,7 +289,7 @@ class CloudInventoryServiceImplTest {
         when(cloudConnectionRepository.findByIdAndOrganizationId(connectionId, orgId))
                 .thenReturn(Optional.of(conn));
         when(cloudResourceRepository.findOrganizationInventory(
-                eq(orgId), isNull(), isNull(), eq(connectionId), isNull(), isNull(), isNull(), any(Pageable.class)))
+                eq(orgId), isNull(), isNull(), eq(connectionId), isNull(), eq("ACTIVE"), isNull(), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(ec2, vpc), PageRequest.of(0, 500), 2));
         when(cloudResourceRelationshipRepository.findGraphEdges(eq(orgId), eq(connectionId), any()))
                 .thenReturn(List.of(edge));
@@ -300,6 +300,11 @@ class CloudInventoryServiceImplTest {
         assertEquals(2, graph.nodeCount());
         assertEquals(1, graph.edgeCount());
         assertFalse(graph.truncated());
+        assertEquals("ACTIVE", graph.lifecycleFilter());
+        assertEquals(1, graph.countsByResourceType().get("EC2_INSTANCE"));
+        assertEquals(1, graph.countsByResourceType().get("VPC"));
+        assertEquals(2, graph.countsByLifecycleStatus().get("ACTIVE"));
+        assertEquals(Map.of("key", "value"), graph.nodes().get(0).details());
         assertEquals("RUNS_IN_VPC", graph.edges().get(0).relationshipType());
     }
 
@@ -308,7 +313,7 @@ class CloudInventoryServiceImplTest {
         when(authorizationService.requireMembership(userId, orgId))
                 .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
         when(cloudResourceRepository.findOrganizationInventory(
-                eq(orgId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), eq("ACTIVE"), isNull(), any(Pageable.class)))
                 .thenReturn(Page.empty());
 
         CloudResourceGraphResponse graph = cloudInventoryService.getResourceGraph(
@@ -316,6 +321,9 @@ class CloudInventoryServiceImplTest {
 
         assertEquals(0, graph.nodeCount());
         assertEquals(0, graph.edgeCount());
+        assertEquals("ACTIVE", graph.lifecycleFilter());
+        assertTrue(graph.countsByResourceType().isEmpty());
+        assertTrue(graph.countsByLifecycleStatus().isEmpty());
         verifyNoInteractions(cloudResourceRelationshipRepository);
     }
 
@@ -338,7 +346,7 @@ class CloudInventoryServiceImplTest {
 
         CloudResource ec2 = buildResource("EC2_INSTANCE", "i-1", "us-east-1");
         when(cloudResourceRepository.findOrganizationInventory(
-                eq(orgId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), eq("ACTIVE"), isNull(), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(ec2), PageRequest.of(0, 1), 2));
         when(cloudResourceRelationshipRepository.findGraphEdges(eq(orgId), isNull(), any()))
                 .thenReturn(List.of());
@@ -347,6 +355,212 @@ class CloudInventoryServiceImplTest {
                 userId, orgId, null, null, 1);
         assertTrue(truncatedGraph.truncated());
         assertEquals(1, truncatedGraph.nodeCount());
+        assertEquals(1, truncatedGraph.countsByResourceType().get("EC2_INSTANCE"));
+        assertEquals(1, truncatedGraph.countsByLifecycleStatus().get("ACTIVE"));
+    }
+
+    @Test
+    void getResourceGraph_explicitLifecycleFilters_honorDeletedStaleAndActiveAndDropDanglingEdges() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+
+        CloudResource deletedEc2 = buildResource("EC2_INSTANCE", "i-del", "us-east-1");
+        deletedEc2.setLifecycleStatus("DELETED");
+        CloudResource activeVpc = buildResource("VPC", "vpc-active", "us-east-1");
+        CloudResourceRelationship danglingEdge = new CloudResourceRelationship();
+        danglingEdge.setId(UUID.randomUUID());
+        danglingEdge.setOrganizationId(orgId);
+        danglingEdge.setCloudConnectionId(connectionId);
+        danglingEdge.setSourceResourceId(deletedEc2.getId());
+        danglingEdge.setTargetResourceId(activeVpc.getId());
+        danglingEdge.setRelationshipType("RUNS_IN_VPC");
+
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), eq("DELETED"), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(deletedEc2), PageRequest.of(0, 500), 1));
+        when(cloudResourceRelationshipRepository.findGraphEdges(eq(orgId), isNull(), any()))
+                .thenReturn(List.of(danglingEdge));
+
+        CloudResourceGraphResponse deletedGraph = cloudInventoryService.getResourceGraph(
+                userId, orgId, null, "deleted", 500);
+        assertEquals(1, deletedGraph.nodeCount());
+        assertEquals("DELETED", deletedGraph.lifecycleFilter());
+        assertEquals("DELETED", deletedGraph.nodes().get(0).lifecycleStatus());
+        assertEquals(1, deletedGraph.countsByLifecycleStatus().get("DELETED"));
+        assertEquals(0, deletedGraph.edgeCount());
+
+        CloudResource staleEbs = buildResource("EBS_VOLUME", "vol-stale", "us-east-1");
+        staleEbs.setLifecycleStatus("STALE");
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), eq("STALE"), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(staleEbs), PageRequest.of(0, 500), 1));
+        when(cloudResourceRelationshipRepository.findGraphEdges(eq(orgId), isNull(), any()))
+                .thenReturn(List.of());
+
+        CloudResourceGraphResponse staleGraph = cloudInventoryService.getResourceGraph(
+                userId, orgId, null, "STALE", 500);
+        assertEquals(1, staleGraph.nodeCount());
+        assertEquals("STALE", staleGraph.nodes().get(0).lifecycleStatus());
+
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), eq("ACTIVE"), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(activeVpc), PageRequest.of(0, 500), 1));
+
+        CloudResourceGraphResponse activeGraph = cloudInventoryService.getResourceGraph(
+                userId, orgId, null, "ACTIVE", 500);
+        assertEquals(1, activeGraph.nodeCount());
+        assertEquals("ACTIVE", activeGraph.nodes().get(0).lifecycleStatus());
+    }
+
+    @Test
+    void getResourceGraph_crossOrganizationConnection_throwsNotFound() {
+        UUID foreignConnectionId = UUID.randomUUID();
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudConnectionRepository.findByIdAndOrganizationId(foreignConnectionId, orgId))
+                .thenReturn(Optional.empty());
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudInventoryService.getResourceGraph(userId, orgId, foreignConnectionId, null, 500)
+        );
+
+        assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
+        verifyNoInteractions(cloudResourceRepository, cloudResourceRelationshipRepository);
+    }
+
+    @Test
+    void validateResourceGraph_healthyGraphWithStandaloneResources_returnsZeroFindingsAndIsReadOnly() {
+        CloudConnection conn = new CloudConnection();
+        conn.setId(connectionId);
+        conn.setOrganizationId(orgId);
+
+        CloudResource vpc = buildResource("VPC", "vpc-1", "us-east-1");
+        CloudResource ec2 = buildResource("EC2_INSTANCE", "i-1", "us-east-1");
+        CloudResource s3 = buildResource("S3_BUCKET", "my-bucket", "us-east-1");
+        CloudResource unattachedEbs = buildResource("EBS_VOLUME", "vol-free", "us-east-1");
+        unattachedEbs.setDetails(Map.of("attachedInstanceIds", List.of()));
+
+        CloudResourceRelationship edge = new CloudResourceRelationship();
+        edge.setId(UUID.randomUUID());
+        edge.setOrganizationId(orgId);
+        edge.setCloudConnectionId(connectionId);
+        edge.setSourceResourceId(ec2.getId());
+        edge.setTargetResourceId(vpc.getId());
+        edge.setRelationshipType("RUNS_IN_VPC");
+
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudConnectionRepository.findByIdAndOrganizationId(connectionId, orgId))
+                .thenReturn(Optional.of(conn));
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), eq(connectionId), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(vpc, ec2, s3, unattachedEbs)));
+        when(cloudResourceRelationshipRepository.findAllByOrganizationIdAndOptionalCloudConnectionId(orgId, connectionId))
+                .thenReturn(List.of(edge));
+
+        var result = cloudInventoryService.validateResourceGraph(userId, orgId, connectionId, null);
+
+        assertEquals(4, result.totalNodesEvaluated());
+        assertEquals(1, result.totalRelationshipsEvaluated());
+        assertEquals(0, result.totalFindings());
+        assertTrue(result.findings().isEmpty());
+        verify(cloudResourceRepository, never()).save(any());
+        verify(cloudResourceRelationshipRepository, never()).saveAll(any());
+        verify(cloudResourceRelationshipRepository, never()).deleteAll(any());
+    }
+
+    @Test
+    void validateResourceGraph_detectsOrphanDanglingDuplicateInvalidAndInactiveFindings() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+
+        CloudResource vpc = buildResource("VPC", "vpc-1", "us-east-1");
+        CloudResource orphanEc2 = buildResource("EC2_INSTANCE", "i-orphan", "us-east-1");
+        CloudResource staleSubnet = buildResource("SUBNET", "subnet-stale", "us-east-1");
+        staleSubnet.setLifecycleStatus("STALE");
+        CloudResource s3 = buildResource("S3_BUCKET", "bucket-1", "us-east-1");
+
+        // 1. Inactive endpoint + duplicate edge
+        CloudResourceRelationship staleEdge1 = new CloudResourceRelationship();
+        staleEdge1.setId(UUID.randomUUID());
+        staleEdge1.setOrganizationId(orgId);
+        staleEdge1.setCloudConnectionId(connectionId);
+        staleEdge1.setSourceResourceId(staleSubnet.getId());
+        staleEdge1.setTargetResourceId(vpc.getId());
+        staleEdge1.setRelationshipType("BELONGS_TO_VPC");
+
+        CloudResourceRelationship staleEdge2 = new CloudResourceRelationship();
+        staleEdge2.setId(UUID.randomUUID());
+        staleEdge2.setOrganizationId(orgId);
+        staleEdge2.setCloudConnectionId(connectionId);
+        staleEdge2.setSourceResourceId(staleSubnet.getId());
+        staleEdge2.setTargetResourceId(vpc.getId());
+        staleEdge2.setRelationshipType("BELONGS_TO_VPC");
+
+        // 2. Dangling edge
+        CloudResourceRelationship danglingEdge = new CloudResourceRelationship();
+        danglingEdge.setId(UUID.randomUUID());
+        danglingEdge.setOrganizationId(orgId);
+        danglingEdge.setCloudConnectionId(connectionId);
+        danglingEdge.setSourceResourceId(UUID.randomUUID());
+        danglingEdge.setTargetResourceId(vpc.getId());
+        danglingEdge.setRelationshipType("RUNS_IN_VPC");
+
+        // 3. Invalid relationship type (S3_BUCKET -> VPC via RUNS_IN_VPC)
+        CloudResourceRelationship invalidEdge = new CloudResourceRelationship();
+        invalidEdge.setId(UUID.randomUUID());
+        invalidEdge.setOrganizationId(orgId);
+        invalidEdge.setCloudConnectionId(connectionId);
+        invalidEdge.setSourceResourceId(s3.getId());
+        invalidEdge.setTargetResourceId(vpc.getId());
+        invalidEdge.setRelationshipType("RUNS_IN_VPC");
+
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(vpc, orphanEc2, staleSubnet, s3)));
+        when(cloudResourceRelationshipRepository.findAllByOrganizationIdAndOptionalCloudConnectionId(orgId, null))
+                .thenReturn(List.of(staleEdge1, staleEdge2, danglingEdge, invalidEdge));
+
+        var result = cloudInventoryService.validateResourceGraph(userId, orgId, null, null);
+
+        assertEquals(3, result.totalNodesEvaluated()); // ACTIVE only: vpc, orphanEc2, s3
+        assertEquals(4, result.totalRelationshipsEvaluated());
+        assertEquals(6, result.totalFindings()); // 2 INACTIVE_ENDPOINT + 1 DUPLICATE + 1 DANGLING + 1 INVALID + 1 ORPHAN
+        assertEquals(1, result.countsByFindingType().get("DUPLICATE_RELATIONSHIP"));
+        assertEquals(1, result.countsByFindingType().get("DANGLING_RELATIONSHIP"));
+        assertEquals(1, result.countsByFindingType().get("INVALID_RELATIONSHIP_TYPE"));
+        assertEquals(2, result.countsByFindingType().get("INACTIVE_ENDPOINT"));
+        assertEquals(1, result.countsByFindingType().get("ORPHAN_RESOURCE"));
+        assertEquals(3, result.countsBySeverity().get("ERROR"));
+        assertEquals(3, result.countsBySeverity().get("WARNING"));
+    }
+
+    @Test
+    void validateResourceGraph_emptyInventoryAndCrossOrgConnection_handledCorrectly() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+        when(cloudResourceRepository.findOrganizationInventory(
+                eq(orgId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(Page.empty());
+        when(cloudResourceRelationshipRepository.findAllByOrganizationIdAndOptionalCloudConnectionId(orgId, null))
+                .thenReturn(List.of());
+
+        var emptyResult = cloudInventoryService.validateResourceGraph(userId, orgId, null, null);
+        assertEquals(0, emptyResult.totalNodesEvaluated());
+        assertEquals(0, emptyResult.totalRelationshipsEvaluated());
+        assertEquals(0, emptyResult.totalFindings());
+        assertTrue(emptyResult.findings().isEmpty());
+
+        UUID foreignConnectionId = UUID.randomUUID();
+        when(cloudConnectionRepository.findByIdAndOrganizationId(foreignConnectionId, orgId))
+                .thenReturn(Optional.empty());
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudInventoryService.validateResourceGraph(userId, orgId, foreignConnectionId, null)
+        );
+        assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
     }
 
     private CloudResource buildResource(String type, String externalId, String region) {

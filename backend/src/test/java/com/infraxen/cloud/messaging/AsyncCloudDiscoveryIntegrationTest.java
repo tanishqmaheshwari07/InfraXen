@@ -154,10 +154,41 @@ class AsyncCloudDiscoveryIntegrationTest {
                 any(CloudConnection.class));
 
         CloudResource ec2WithVpc = mockResource(connectionId, "AWS", "EC2_INSTANCE", "i-async-01", "web-node", "us-east-1", "running");
-        ec2WithVpc.setDetails(Map.of("vpcId", "vpc-async-01"));
+        ec2WithVpc.setDetails(Map.of(
+                "vpcId", "vpc-async-01",
+                "subnetId", "subnet-async-01",
+                "securityGroupIds", List.of("sg-async-01", "sg-async-02")
+        ));
         CloudResource vpcRes = mockResource(connectionId, "AWS", "VPC", "vpc-async-01", "main-vpc", "us-east-1", "available");
         CloudResource ebsAttached = mockResource(connectionId, "AWS", "EBS_VOLUME", "vol-async-01", "root-vol", "us-east-1", "in-use");
         ebsAttached.setDetails(Map.of("attachedInstanceIds", List.of("i-async-01")));
+        CloudResource subnetRes = mockResource(connectionId, "AWS", "SUBNET", "subnet-async-01", "public-a", "us-east-1", "available");
+        subnetRes.setDetails(Map.of("vpcId", "vpc-async-01"));
+        CloudResource sg1Res = mockResource(connectionId, "AWS", "SECURITY_GROUP", "sg-async-01", "web-sg", "us-east-1", "ACTIVE");
+        CloudResource sg2Res = mockResource(connectionId, "AWS", "SECURITY_GROUP", "sg-async-02", "app-sg", "us-east-1", "ACTIVE");
+        CloudResource eniRes = mockResource(connectionId, "AWS", "NETWORK_INTERFACE", "eni-async-01", "primary-eni", "us-east-1", "in-use");
+        eniRes.setDetails(Map.of(
+                "vpcId", "vpc-async-01",
+                "subnetId", "subnet-async-01",
+                "attachedInstanceId", "i-async-01",
+                "securityGroupIds", List.of("sg-async-01")
+        ));
+        CloudResource rtbRes = mockResource(connectionId, "AWS", "ROUTE_TABLE", "rtb-async-01", "main-rtb", "us-east-1", "ACTIVE");
+        rtbRes.setDetails(Map.of(
+                "vpcId", "vpc-async-01",
+                "associatedSubnetIds", List.of("subnet-async-01"),
+                "routes", List.of(
+                        Map.of("destinationCidrBlock", "0.0.0.0/0", "gatewayId", "igw-async-01", "state", "active"),
+                        Map.of("destinationCidrBlock", "10.1.0.0/16", "natGatewayId", "nat-async-01", "state", "active")
+                )
+        ));
+        CloudResource igwRes = mockResource(connectionId, "AWS", "INTERNET_GATEWAY", "igw-async-01", "main-igw", "us-east-1", "attached");
+        igwRes.setDetails(Map.of("attachedVpcIds", List.of("vpc-async-01")));
+        CloudResource natRes = mockResource(connectionId, "AWS", "NAT_GATEWAY", "nat-async-01", "main-nat", "us-east-1", "available");
+        natRes.setDetails(Map.of(
+                "vpcId", "vpc-async-01",
+                "subnetId", "subnet-async-01"
+        ));
 
         when(awsEc2DiscoveryAdapter.discoverInstances(any(), any()))
                 .thenReturn(List.of(ec2WithVpc));
@@ -165,10 +196,22 @@ class AsyncCloudDiscoveryIntegrationTest {
                 .thenReturn(List.of(vpcRes));
         when(awsEc2DiscoveryAdapter.discoverVolumes(any(), any()))
                 .thenReturn(List.of(ebsAttached));
+        when(awsEc2DiscoveryAdapter.discoverSubnets(any(), any()))
+                .thenReturn(List.of(subnetRes));
+        when(awsEc2DiscoveryAdapter.discoverSecurityGroups(any(), any()))
+                .thenReturn(List.of(sg1Res, sg2Res));
+        when(awsEc2DiscoveryAdapter.discoverNetworkInterfaces(any(), any()))
+                .thenReturn(List.of(eniRes));
+        when(awsEc2DiscoveryAdapter.discoverRouteTables(any(), any()))
+                .thenReturn(List.of(rtbRes));
+        when(awsEc2DiscoveryAdapter.discoverInternetGateways(any(), any()))
+                .thenReturn(List.of(igwRes));
+        when(awsEc2DiscoveryAdapter.discoverNatGateways(any(), any()))
+                .thenReturn(List.of(natRes));
         when(awsS3DiscoveryAdapter.discoverBuckets(any(), any()))
                 .thenReturn(List.of(mockResource(connectionId, "AWS", "S3_BUCKET", "bucket-async-" + suffix, "bucket-async-" + suffix, "us-east-1", "ACTIVE")));
 
-        // 1. Happy path: POST /discover -> 202 QUEUED -> worker -> SUCCESS + 4 resources
+        // 1. Happy path: POST /discover -> 202 QUEUED -> worker -> SUCCESS + 11 resources
         MvcResult discoverResult = mockMvc.perform(post("/api/v1/organizations/{orgId}/cloud-connections/{connId}/discover", orgId, connectionId)
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isAccepted())
@@ -182,8 +225,8 @@ class AsyncCloudDiscoveryIntegrationTest {
 
         JsonNode run1 = pollSyncRunUntilTerminal(ownerToken, orgId, connectionId, jobId1, Duration.ofSeconds(10));
         assertThat(run1.get("syncStatus").asText()).isEqualTo("SUCCESS");
-        assertThat(run1.get("discoveredCount").asInt()).isEqualTo(4);
-        assertThat(run1.get("createdCount").asInt()).isEqualTo(4);
+        assertThat(run1.get("discoveredCount").asInt()).isEqualTo(11);
+        assertThat(run1.get("createdCount").asInt()).isEqualTo(11);
         assertThat(run1.get("errorSummary").isNull()).isTrue();
 
         mockMvc.perform(get("/api/v1/organizations/{orgId}/cloud-connections/{connId}/sync-status", orgId, connectionId)
@@ -196,8 +239,31 @@ class AsyncCloudDiscoveryIntegrationTest {
                         .param("cloudConnectionId", connectionId.toString())
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalElements").value(4))
+                .andExpect(jsonPath("$.totalElements").value(11))
                 .andExpect(jsonPath("$.content[0].lifecycleStatus").value("ACTIVE"));
+
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/resources", orgId)
+                        .param("cloudConnectionId", connectionId.toString())
+                        .param("resourceType", "SUBNET")
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        mockMvc.perform(get("/api/v1/organizations/{orgId}/resources", orgId)
+                        .param("cloudConnectionId", connectionId.toString())
+                        .param("resourceType", "SECURITY_GROUP")
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2));
+
+        for (String networkType : List.of("NETWORK_INTERFACE", "ROUTE_TABLE", "INTERNET_GATEWAY", "NAT_GATEWAY")) {
+            mockMvc.perform(get("/api/v1/organizations/{orgId}/resources", orgId)
+                            .param("cloudConnectionId", connectionId.toString())
+                            .param("resourceType", networkType)
+                            .header("Authorization", "Bearer " + ownerToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalElements").value(1));
+        }
 
         // 1b. Legacy GET /api/organizations/{orgId}/cloud-connections/{connId}/resources is read-only:
         // returns persisted paged inventory, does NOT invoke AWS discovery or create sync history
@@ -208,7 +274,7 @@ class AsyncCloudDiscoveryIntegrationTest {
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Deprecation", "true"))
-                .andExpect(jsonPath("$.totalElements").value(4))
+                .andExpect(jsonPath("$.totalElements").value(11))
                 .andExpect(jsonPath("$.content.length()").value(2));
         ResourceDiscoveryTestSupport.assumeCustomerRole(
                 verify(resourceDiscoveryService, times(0)),
@@ -218,14 +284,14 @@ class AsyncCloudDiscoveryIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1));
 
-        // 1c. Resource Graph API returns 4 nodes and 2 extracted edges without calling AWS
+        // 1c. Resource Graph API returns 11 nodes and 17 extracted edges without calling AWS
         clearInvocations(resourceDiscoveryService);
         mockMvc.perform(get("/api/v1/organizations/{orgId}/resources/graph", orgId)
                         .param("cloudConnectionId", connectionId.toString())
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.nodeCount").value(4))
-                .andExpect(jsonPath("$.edgeCount").value(2));
+                .andExpect(jsonPath("$.nodeCount").value(11))
+                .andExpect(jsonPath("$.edgeCount").value(17));
         ResourceDiscoveryTestSupport.assumeCustomerRole(
                 verify(resourceDiscoveryService, times(0)),
                 any(CloudConnection.class));
@@ -247,7 +313,7 @@ class AsyncCloudDiscoveryIntegrationTest {
                         .param("cloudConnectionId", connectionId.toString())
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalElements").value(4));
+                .andExpect(jsonPath("$.totalElements").value(11));
 
         // 3. Non-retryable 4xx failure: QUEUED -> IN_PROGRESS -> FAILED, existing inventory preserved
         clearInvocations(resourceDiscoveryService);
@@ -292,7 +358,7 @@ class AsyncCloudDiscoveryIntegrationTest {
                         .param("cloudConnectionId", connectionId.toString())
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalElements").value(4));
+                .andExpect(jsonPath("$.totalElements").value(11));
 
         // 3c. First 5xx failure followed by successful retry
         clearInvocations(resourceDiscoveryService);
@@ -382,13 +448,13 @@ class AsyncCloudDiscoveryIntegrationTest {
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isNotFound());
 
-        // Failed sync preserved the previous 2-edge graph, and cross-org graph access is 403
+        // Failed sync preserved the previous 17-edge graph, and cross-org graph access is 403
         mockMvc.perform(get("/api/v1/organizations/{orgId}/resources/graph", orgId)
                         .param("cloudConnectionId", connectionId.toString())
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.nodeCount").value(4))
-                .andExpect(jsonPath("$.edgeCount").value(2));
+                .andExpect(jsonPath("$.nodeCount").value(11))
+                .andExpect(jsonPath("$.edgeCount").value(17));
 
         mockMvc.perform(get("/api/v1/organizations/{orgId}/resources/graph", orgId)
                         .param("cloudConnectionId", connectionId.toString())
@@ -416,9 +482,8 @@ class AsyncCloudDiscoveryIntegrationTest {
                         .param("cloudConnectionId", connectionId.toString())
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.nodeCount").value(4))
-                .andExpect(jsonPath("$.edgeCount").value(1))
-                .andExpect(jsonPath("$.edges[0].relationshipType").value("RUNS_IN_VPC"));
+                .andExpect(jsonPath("$.nodeCount").value(11))
+                .andExpect(jsonPath("$.edgeCount").value(16));
     }
 
     @Test

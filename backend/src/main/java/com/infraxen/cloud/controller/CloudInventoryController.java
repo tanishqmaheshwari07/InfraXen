@@ -1,6 +1,7 @@
 package com.infraxen.cloud.controller;
 
 import com.infraxen.cloud.dto.CloudResourceGraphResponse;
+import com.infraxen.cloud.dto.CloudResourceGraphValidationResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.service.CloudInventoryService;
@@ -71,6 +72,21 @@ public class CloudInventoryController {
                 cloudConnectionId,
                 lifecycleStatus,
                 limit
+        );
+    }
+
+    @GetMapping("/graph/validate")
+    public CloudResourceGraphValidationResponse validateResourceGraph(
+            @AuthenticationPrincipal User authenticatedUser,
+            @PathVariable UUID organizationId,
+            @RequestParam(required = false) UUID cloudConnectionId,
+            @RequestParam(required = false) String lifecycleStatus) {
+
+        return cloudInventoryService.validateResourceGraph(
+                requireUserId(authenticatedUser),
+                organizationId,
+                cloudConnectionId,
+                lifecycleStatus
         );
     }
 

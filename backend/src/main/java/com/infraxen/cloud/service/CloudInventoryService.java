@@ -1,6 +1,7 @@
 package com.infraxen.cloud.service;
 
 import com.infraxen.cloud.dto.CloudResourceGraphResponse;
+import com.infraxen.cloud.dto.CloudResourceGraphValidationResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 
@@ -50,5 +51,12 @@ public interface CloudInventoryService {
             UUID cloudConnectionId,
             String lifecycleStatus,
             int limit
+    );
+
+    CloudResourceGraphValidationResponse validateResourceGraph(
+            UUID userId,
+            UUID organizationId,
+            UUID cloudConnectionId,
+            String lifecycleStatus
     );
 }

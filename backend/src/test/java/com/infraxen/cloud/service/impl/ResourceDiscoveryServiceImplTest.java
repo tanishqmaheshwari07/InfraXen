@@ -85,21 +85,33 @@ class ResourceDiscoveryServiceImplTest {
         CloudResource ec2 = buildResource("EC2_INSTANCE", "i-123");
         CloudResource vpc = buildResource("VPC", "vpc-123");
         CloudResource ebs = buildResource("EBS_VOLUME", "vol-123");
+        CloudResource subnet = buildResource("SUBNET", "subnet-123");
+        CloudResource sg = buildResource("SECURITY_GROUP", "sg-123");
+        CloudResource eni = buildResource("NETWORK_INTERFACE", "eni-123");
+        CloudResource rt = buildResource("ROUTE_TABLE", "rtb-123");
+        CloudResource igw = buildResource("INTERNET_GATEWAY", "igw-123");
+        CloudResource nat = buildResource("NAT_GATEWAY", "nat-123");
         CloudResource s3 = buildResource("S3_BUCKET", "infraxen-logs");
 
         when(awsEc2DiscoveryAdapter.discoverInstances(eq(activeConnection), any())).thenReturn(List.of(ec2));
         when(awsEc2DiscoveryAdapter.discoverVpcs(eq(activeConnection), any())).thenReturn(List.of(vpc));
         when(awsEc2DiscoveryAdapter.discoverVolumes(eq(activeConnection), any())).thenReturn(List.of(ebs));
+        when(awsEc2DiscoveryAdapter.discoverSubnets(eq(activeConnection), any())).thenReturn(List.of(subnet));
+        when(awsEc2DiscoveryAdapter.discoverSecurityGroups(eq(activeConnection), any())).thenReturn(List.of(sg));
+        when(awsEc2DiscoveryAdapter.discoverNetworkInterfaces(eq(activeConnection), any())).thenReturn(List.of(eni));
+        when(awsEc2DiscoveryAdapter.discoverRouteTables(eq(activeConnection), any())).thenReturn(List.of(rt));
+        when(awsEc2DiscoveryAdapter.discoverInternetGateways(eq(activeConnection), any())).thenReturn(List.of(igw));
+        when(awsEc2DiscoveryAdapter.discoverNatGateways(eq(activeConnection), any())).thenReturn(List.of(nat));
         when(awsS3DiscoveryAdapter.discoverBuckets(eq(activeConnection), any())).thenReturn(List.of(s3));
         when(cloudSyncPersistenceService.saveDiscoveredResourcesAndMarkSuccess(
-                eq(connectionId), eq(orgId), eq(syncRunId), argThat(list -> list.size() == 4)))
-                .thenReturn(List.of(ec2, vpc, ebs, s3));
+                eq(connectionId), eq(orgId), eq(syncRunId), argThat(list -> list.size() == 10)))
+                .thenReturn(List.of(ec2, vpc, ebs, subnet, sg, eni, rt, igw, nat, s3));
 
         try (MockedStatic<StsClient> stsMock = mockStsSuccess()) {
             List<CloudResource> results =
                     discoveryService.discoverResources(userId, orgId, connectionId);
 
-            assertEquals(4, results.size());
+            assertEquals(10, results.size());
             verify(cloudSyncPersistenceService).claimQueuedOrStartSync(null, connectionId, orgId, userId);
             verify(cloudSyncPersistenceService).saveDiscoveredResourcesAndMarkSuccess(
                     eq(connectionId), eq(orgId), eq(syncRunId), any());

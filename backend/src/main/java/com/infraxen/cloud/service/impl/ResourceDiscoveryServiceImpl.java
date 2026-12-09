@@ -117,6 +117,24 @@ public class ResourceDiscoveryServiceImpl
                     awsEc2DiscoveryAdapter.discoverVolumes(connection, credentials)
             );
             discoveredResources.addAll(
+                    awsEc2DiscoveryAdapter.discoverSubnets(connection, credentials)
+            );
+            discoveredResources.addAll(
+                    awsEc2DiscoveryAdapter.discoverSecurityGroups(connection, credentials)
+            );
+            discoveredResources.addAll(
+                    awsEc2DiscoveryAdapter.discoverNetworkInterfaces(connection, credentials)
+            );
+            discoveredResources.addAll(
+                    awsEc2DiscoveryAdapter.discoverRouteTables(connection, credentials)
+            );
+            discoveredResources.addAll(
+                    awsEc2DiscoveryAdapter.discoverInternetGateways(connection, credentials)
+            );
+            discoveredResources.addAll(
+                    awsEc2DiscoveryAdapter.discoverNatGateways(connection, credentials)
+            );
+            discoveredResources.addAll(
                     awsS3DiscoveryAdapter.discoverBuckets(connection, credentials)
             );
 
@@ -145,6 +163,25 @@ public class ResourceDiscoveryServiceImpl
             HttpStatus status = isPersistenceFailure(exception)
                     ? HttpStatus.INTERNAL_SERVER_ERROR
                     : HttpStatus.BAD_GATEWAY;
+
+            if (exception instanceof AwsServiceException awsEx) {
+                String awsCode = awsEx.awsErrorDetails() != null
+                        ? awsEx.awsErrorDetails().errorCode()
+                        : awsEx.getClass().getSimpleName();
+                String awsMessage = awsEx.awsErrorDetails() != null
+                        ? awsEx.awsErrorDetails().errorMessage()
+                        : awsEx.getMessage();
+                logger.error(
+                        "AWS service diagnostic organization={} connection={} syncRunId={} statusCode={} errorCode={} requestId={} message={}",
+                        organizationId,
+                        cloudConnectionId,
+                        syncRunId,
+                        awsEx.statusCode(),
+                        awsCode,
+                        awsEx.requestId(),
+                        awsMessage
+                );
+            }
 
             if (!isAsyncJob) {
                 cloudSyncPersistenceService.markSyncFailed(
@@ -181,6 +218,23 @@ public class ResourceDiscoveryServiceImpl
                     credentials.secretAccessKey(),
                     credentials.sessionToken()
             );
+        } catch (AwsServiceException exception) {
+            String awsCode = exception.awsErrorDetails() != null
+                    ? exception.awsErrorDetails().errorCode()
+                    : exception.getClass().getSimpleName();
+            String awsMessage = exception.awsErrorDetails() != null
+                    ? exception.awsErrorDetails().errorMessage()
+                    : exception.getMessage();
+            logger.error(
+                    "AWS STS diagnostic stage=STS_ASSUME_ROLE operation=AssumeRole connection={} region={} statusCode={} errorCode={} requestId={} message={}",
+                    connection.getId(),
+                    connection.getRegion(),
+                    exception.statusCode(),
+                    awsCode,
+                    exception.requestId(),
+                    awsMessage
+            );
+            throw exception;
         }
     }
 
