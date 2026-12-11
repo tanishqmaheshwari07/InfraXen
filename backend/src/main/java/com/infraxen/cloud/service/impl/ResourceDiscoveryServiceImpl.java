@@ -2,6 +2,7 @@ package com.infraxen.cloud.service.impl;
 
 import com.infraxen.cloud.entity.CloudConnection;
 import com.infraxen.cloud.entity.CloudResource;
+import com.infraxen.cloud.findings.CloudFindingsSyncService;
 import com.infraxen.cloud.service.ResourceDiscoveryService;
 import com.infraxen.cloud.service.impl.CloudSyncPersistenceService.SyncStartResult;
 import com.infraxen.organization.entity.OrganizationRole;
@@ -43,6 +44,7 @@ public class ResourceDiscoveryServiceImpl
     private final OrganizationAuthorizationService authorizationService;
     private final AwsEc2DiscoveryAdapter awsEc2DiscoveryAdapter;
     private final AwsS3DiscoveryAdapter awsS3DiscoveryAdapter;
+    private final CloudFindingsSyncService cloudFindingsSyncService;
 
     @Override
     public List<CloudResource> discoverResources(
@@ -138,12 +140,14 @@ public class ResourceDiscoveryServiceImpl
                     awsS3DiscoveryAdapter.discoverBuckets(connection, credentials)
             );
 
-            return cloudSyncPersistenceService.saveDiscoveredResourcesAndMarkSuccess(
+            List<CloudResource> persistedResources = cloudSyncPersistenceService.saveDiscoveredResourcesAndMarkSuccess(
                     connection.getId(),
                     organizationId,
                     syncRunId,
                     discoveredResources
             );
+            reconcileFindingsSafely(organizationId, connection.getId(), syncRunId);
+            return persistedResources;
 
         } catch (ResponseStatusException exception) {
             String safeError = sanitizeErrorMessage(exception);
@@ -194,6 +198,18 @@ public class ResourceDiscoveryServiceImpl
             }
 
             throw new ResponseStatusException(status, safeError);
+        }
+    }
+
+    private void reconcileFindingsSafely(UUID organizationId, UUID connectionId, UUID syncRunId) {
+        if (cloudFindingsSyncService == null || syncRunId == null) {
+            return;
+        }
+        try {
+            cloudFindingsSyncService.reconcileAfterSuccessfulSync(organizationId, connectionId, syncRunId);
+        } catch (Exception exception) {
+            logger.warn("Findings evaluation failed after successful sync organization={} connection={} syncRunId={} error={}",
+                    organizationId, connectionId, syncRunId, exception.getClass().getSimpleName());
         }
     }
 

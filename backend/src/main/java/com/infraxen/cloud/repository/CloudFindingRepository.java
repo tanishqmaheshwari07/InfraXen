@@ -92,4 +92,28 @@ public interface CloudFindingRepository extends JpaRepository<CloudFinding, UUID
             UUID cloudConnectionId,
             CloudFindingStatus status
     );
+
+    @Query("""
+            SELECT f.status, COUNT(f)
+            FROM CloudFinding f
+            WHERE f.organizationId = :organizationId
+              AND (:cloudConnectionId IS NULL OR f.cloudConnectionId = :cloudConnectionId)
+            GROUP BY f.status
+            """)
+    List<Object[]> countGroupedByStatus(
+            @Param("organizationId") UUID organizationId,
+            @Param("cloudConnectionId") UUID cloudConnectionId
+    );
+
+    @Query("""
+            SELECT f.severity, COUNT(f)
+            FROM CloudFinding f
+            WHERE f.organizationId = :organizationId
+              AND (:cloudConnectionId IS NULL OR f.cloudConnectionId = :cloudConnectionId)
+            GROUP BY f.severity
+            """)
+    List<Object[]> countGroupedBySeverity(
+            @Param("organizationId") UUID organizationId,
+            @Param("cloudConnectionId") UUID cloudConnectionId
+    );
 }
