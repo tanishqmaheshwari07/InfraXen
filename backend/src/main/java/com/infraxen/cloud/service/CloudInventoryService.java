@@ -2,6 +2,7 @@ package com.infraxen.cloud.service;
 
 import com.infraxen.cloud.dto.CloudResourceGraphResponse;
 import com.infraxen.cloud.dto.CloudResourceGraphValidationResponse;
+import com.infraxen.cloud.dto.CloudResourceRelationshipResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 
@@ -58,5 +59,30 @@ public interface CloudInventoryService {
             UUID organizationId,
             UUID cloudConnectionId,
             String lifecycleStatus
+    );
+
+    PagedResponse<CloudResourceRelationshipResponse> getOrganizationRelationships(
+            UUID userId,
+            UUID organizationId,
+            UUID cloudConnectionId,
+            String relationshipType,
+            UUID sourceResourceId,
+            UUID targetResourceId,
+            int page,
+            int size,
+            String sortBy,
+            String direction
+    );
+
+    PagedResponse<CloudResourceRelationshipResponse> getResourceRelationships(
+            UUID userId,
+            UUID organizationId,
+            UUID resourceId,
+            String relationshipType,
+            String edgeDirection,
+            int page,
+            int size,
+            String sortBy,
+            String direction
     );
 }

@@ -4,6 +4,7 @@ import com.infraxen.cloud.dto.AsyncCloudDiscoveryResponse;
 import com.infraxen.cloud.dto.CloudResourceGraphEdgeResponse;
 import com.infraxen.cloud.dto.CloudResourceGraphNodeResponse;
 import com.infraxen.cloud.dto.CloudResourceGraphResponse;
+import com.infraxen.cloud.dto.CloudResourceRelationshipResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.service.AsyncCloudDiscoveryService;
@@ -338,6 +339,61 @@ class CloudInventoryControllerTest {
                 .when(asyncCloudDiscoveryService).enqueueDiscovery(authenticatedUser.getId(), orgId, connectionId);
         mockMvc.perform(post("/api/v1/organizations/" + orgId + "/cloud-connections/" + connectionId + "/discover"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void getOrganizationAndResourceRelationships_enforceAuthAndReturnPagedDtos() throws Exception {
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/relationships"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/" + resourceId + "/relationships"))
+                .andExpect(status().isUnauthorized());
+
+        authenticate();
+        UUID targetId = UUID.randomUUID();
+        OffsetDateTime now = OffsetDateTime.now();
+        CloudResourceRelationshipResponse dto = new CloudResourceRelationshipResponse(
+                UUID.randomUUID(),
+                orgId,
+                connectionId,
+                resourceId,
+                targetId,
+                "RUNS_IN_VPC",
+                Map.of("vpcId", "vpc-001"),
+                now,
+                now
+        );
+        PagedResponse<CloudResourceRelationshipResponse> paged = new PagedResponse<>(
+                List.of(dto), 0, 20, 1, 1, true, true, false, false
+        );
+
+        when(cloudInventoryService.getOrganizationRelationships(
+                authenticatedUser.getId(), orgId, connectionId, "RUNS_IN_VPC", null, null, 0, 20, "createdAt", "desc"))
+                .thenReturn(paged);
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/relationships")
+                        .param("cloudConnectionId", connectionId.toString())
+                        .param("relationshipType", "RUNS_IN_VPC"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].relationshipType").value("RUNS_IN_VPC"))
+                .andExpect(jsonPath("$.content[0].sourceResourceId").value(resourceId.toString()))
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        when(cloudInventoryService.getResourceRelationships(
+                authenticatedUser.getId(), orgId, resourceId, null, "OUTGOING", 0, 20, "createdAt", "desc"))
+                .thenReturn(paged);
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/" + resourceId + "/relationships")
+                        .param("edgeDirection", "OUTGOING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].targetResourceId").value(targetId.toString()));
+
+        when(cloudInventoryService.getResourceRelationships(
+                authenticatedUser.getId(), orgId, resourceId, null, "ALL", 0, 20, "createdAt", "desc"))
+                .thenThrow(new ResourceNotFoundException("Cloud resource not found"));
+
+        mockMvc.perform(get("/api/v1/organizations/" + orgId + "/resources/" + resourceId + "/relationships"))
+                .andExpect(status().isNotFound());
     }
 
     private void authenticate() {

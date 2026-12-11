@@ -5,6 +5,7 @@ import com.infraxen.cloud.dto.CloudResourceGraphNodeResponse;
 import com.infraxen.cloud.dto.CloudResourceGraphResponse;
 import com.infraxen.cloud.dto.CloudResourceGraphValidationFinding;
 import com.infraxen.cloud.dto.CloudResourceGraphValidationResponse;
+import com.infraxen.cloud.dto.CloudResourceRelationshipResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.entity.CloudConnection;
@@ -55,6 +56,12 @@ public class CloudInventoryServiceImpl implements CloudInventoryService {
             "status",
             "lifecycleStatus"
     );
+    private static final Set<String> ALLOWED_RELATIONSHIP_SORT_FIELDS = Set.of(
+            "createdAt",
+            "updatedAt",
+            "relationshipType"
+    );
+    private static final Set<String> ALLOWED_EDGE_DIRECTIONS = Set.of("ALL", "OUTGOING", "INCOMING");
     private static final int MAX_FILTER_LENGTH = 50;
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_GRAPH_NODES = 500;
@@ -584,6 +591,129 @@ public class CloudInventoryServiceImpl implements CloudInventoryService {
         String trimmed = lifecycleStatus.trim().toUpperCase(Locale.ROOT);
         if (!ALLOWED_LIFECYCLE_STATUSES.contains(trimmed)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid lifecycleStatus filter");
+        }
+        return trimmed;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PagedResponse<CloudResourceRelationshipResponse> getOrganizationRelationships(
+            UUID userId,
+            UUID organizationId,
+            UUID cloudConnectionId,
+            String relationshipType,
+            UUID sourceResourceId,
+            UUID targetResourceId,
+            int page,
+            int size,
+            String sortBy,
+            String direction) {
+
+        authorizationService.requireMembership(userId, organizationId);
+
+        if (cloudConnectionId != null) {
+            cloudConnectionRepository
+                    .findByIdAndOrganizationId(cloudConnectionId, organizationId)
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "Cloud connection not found"
+                    ));
+        }
+
+        Pageable pageable = buildRelationshipPageable(page, size, sortBy, direction);
+        String normalizedType = normalizeRelationshipType(relationshipType);
+
+        Page<CloudResourceRelationship> resultPage =
+                cloudResourceRelationshipRepository.findOrganizationRelationships(
+                        organizationId,
+                        cloudConnectionId,
+                        normalizedType,
+                        sourceResourceId,
+                        targetResourceId,
+                        pageable
+                );
+
+        return PagedResponse.fromPage(resultPage, CloudResourceRelationshipResponse::fromEntity);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PagedResponse<CloudResourceRelationshipResponse> getResourceRelationships(
+            UUID userId,
+            UUID organizationId,
+            UUID resourceId,
+            String relationshipType,
+            String edgeDirection,
+            int page,
+            int size,
+            String sortBy,
+            String direction) {
+
+        authorizationService.requireMembership(userId, organizationId);
+
+        cloudResourceRepository
+                .findByIdAndOrganizationId(resourceId, organizationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cloud resource not found"));
+
+        Pageable pageable = buildRelationshipPageable(page, size, sortBy, direction);
+        String normalizedType = normalizeRelationshipType(relationshipType);
+        String normalizedEdgeDirection = normalizeEdgeDirection(edgeDirection);
+
+        Page<CloudResourceRelationship> resultPage =
+                cloudResourceRelationshipRepository.findResourceRelationships(
+                        organizationId,
+                        resourceId,
+                        normalizedType,
+                        normalizedEdgeDirection,
+                        pageable
+                );
+
+        return PagedResponse.fromPage(resultPage, CloudResourceRelationshipResponse::fromEntity);
+    }
+
+    private Pageable buildRelationshipPageable(int page, int size, String sortBy, String direction) {
+        if (page < 0) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Page index must be zero or greater"
+            );
+        }
+        if (size < 1 || size > MAX_PAGE_SIZE) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Page size must be between 1 and " + MAX_PAGE_SIZE
+            );
+        }
+
+        String validatedSortBy = (sortBy == null || sortBy.isBlank()) ? "createdAt" : sortBy.trim();
+        if (!ALLOWED_RELATIONSHIP_SORT_FIELDS.contains(validatedSortBy)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid sortBy field");
+        }
+        Sort.Direction sortDirection = validateDirection(direction);
+        return PageRequest.of(page, size, Sort.by(sortDirection, validatedSortBy));
+    }
+
+    private String normalizeRelationshipType(String relationshipType) {
+        if (relationshipType == null || relationshipType.isBlank()) {
+            return null;
+        }
+        String trimmed = relationshipType.trim().toUpperCase(Locale.ROOT);
+        if (trimmed.length() > MAX_FILTER_LENGTH || !trimmed.matches("^[A-Z0-9_]+$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid relationshipType filter");
+        }
+        return trimmed;
+    }
+
+    private String normalizeEdgeDirection(String edgeDirection) {
+        if (edgeDirection == null || edgeDirection.isBlank()) {
+            return "ALL";
+        }
+        String trimmed = edgeDirection.trim().toUpperCase(Locale.ROOT);
+        if (!ALLOWED_EDGE_DIRECTIONS.contains(trimmed)) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Invalid edgeDirection filter; must be ALL, OUTGOING, or INCOMING"
+            );
         }
         return trimmed;
     }

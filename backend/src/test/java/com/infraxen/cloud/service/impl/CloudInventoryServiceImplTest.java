@@ -1,6 +1,7 @@
 package com.infraxen.cloud.service.impl;
 
 import com.infraxen.cloud.dto.CloudResourceGraphResponse;
+import com.infraxen.cloud.dto.CloudResourceRelationshipResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.entity.CloudConnection;
@@ -561,6 +562,108 @@ class CloudInventoryServiceImplTest {
                 () -> cloudInventoryService.validateResourceGraph(userId, orgId, foreignConnectionId, null)
         );
         assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
+    }
+
+    @Test
+    void getOrganizationRelationships_returnsPagedDtosAndEnforcesConnectionOwnership() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+
+        CloudConnection connection = new CloudConnection();
+        connection.setId(connectionId);
+        connection.setOrganizationId(orgId);
+        when(cloudConnectionRepository.findByIdAndOrganizationId(connectionId, orgId))
+                .thenReturn(Optional.of(connection));
+
+        CloudResourceRelationship rel = new CloudResourceRelationship();
+        rel.setId(UUID.randomUUID());
+        rel.setOrganizationId(orgId);
+        rel.setCloudConnectionId(connectionId);
+        rel.setSourceResourceId(UUID.randomUUID());
+        rel.setTargetResourceId(UUID.randomUUID());
+        rel.setRelationshipType("RUNS_IN_VPC");
+        rel.setMetadata(Map.of("vpcId", "vpc-123"));
+        rel.setCreatedAt(OffsetDateTime.now());
+        rel.setUpdatedAt(OffsetDateTime.now());
+
+        when(cloudResourceRelationshipRepository.findOrganizationRelationships(
+                eq(orgId),
+                eq(connectionId),
+                eq("RUNS_IN_VPC"),
+                isNull(),
+                isNull(),
+                any(Pageable.class)
+        )).thenReturn(new PageImpl<>(List.of(rel), PageRequest.of(0, 20), 1));
+
+        PagedResponse<CloudResourceRelationshipResponse> response =
+                cloudInventoryService.getOrganizationRelationships(
+                        userId, orgId, connectionId, "runs_in_vpc", null, null, 0, 20, "createdAt", "desc");
+
+        assertEquals(1, response.content().size());
+        assertEquals("RUNS_IN_VPC", response.content().get(0).relationshipType());
+        assertEquals(connectionId, response.content().get(0).cloudConnectionId());
+
+        UUID foreignConnectionId = UUID.randomUUID();
+        when(cloudConnectionRepository.findByIdAndOrganizationId(foreignConnectionId, orgId))
+                .thenReturn(Optional.empty());
+        ResponseStatusException notFoundEx = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudInventoryService.getOrganizationRelationships(
+                        userId, orgId, foreignConnectionId, null, null, null, 0, 20, "createdAt", "desc")
+        );
+        assertEquals(HttpStatus.NOT_FOUND, notFoundEx.getStatusCode());
+    }
+
+    @Test
+    void getResourceRelationships_returnsPagedDtosAndRejectsCrossOrgOrInvalidDirection() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
+
+        CloudResource resource = buildResource("EC2_INSTANCE", "i-123", "ap-south-1");
+        when(cloudResourceRepository.findByIdAndOrganizationId(resource.getId(), orgId))
+                .thenReturn(Optional.of(resource));
+
+        CloudResourceRelationship rel = new CloudResourceRelationship();
+        rel.setId(UUID.randomUUID());
+        rel.setOrganizationId(orgId);
+        rel.setCloudConnectionId(connectionId);
+        rel.setSourceResourceId(resource.getId());
+        rel.setTargetResourceId(UUID.randomUUID());
+        rel.setRelationshipType("LOCATED_IN_SUBNET");
+        rel.setMetadata(Map.of("subnetId", "subnet-123"));
+        rel.setCreatedAt(OffsetDateTime.now());
+        rel.setUpdatedAt(OffsetDateTime.now());
+
+        when(cloudResourceRelationshipRepository.findResourceRelationships(
+                eq(orgId),
+                eq(resource.getId()),
+                isNull(),
+                eq("OUTGOING"),
+                any(Pageable.class)
+        )).thenReturn(new PageImpl<>(List.of(rel), PageRequest.of(0, 20), 1));
+
+        PagedResponse<CloudResourceRelationshipResponse> response =
+                cloudInventoryService.getResourceRelationships(
+                        userId, orgId, resource.getId(), null, "outgoing", 0, 20, "createdAt", "desc");
+
+        assertEquals(1, response.content().size());
+        assertEquals(resource.getId(), response.content().get(0).sourceResourceId());
+
+        ResponseStatusException badDirEx = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudInventoryService.getResourceRelationships(
+                        userId, orgId, resource.getId(), null, "SIDEWAYS", 0, 20, "createdAt", "desc")
+        );
+        assertEquals(HttpStatus.BAD_REQUEST, badDirEx.getStatusCode());
+
+        UUID foreignResourceId = UUID.randomUUID();
+        when(cloudResourceRepository.findByIdAndOrganizationId(foreignResourceId, orgId))
+                .thenReturn(Optional.empty());
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> cloudInventoryService.getResourceRelationships(
+                        userId, orgId, foreignResourceId, null, "ALL", 0, 20, "createdAt", "desc")
+        );
     }
 
     private CloudResource buildResource(String type, String externalId, String region) {

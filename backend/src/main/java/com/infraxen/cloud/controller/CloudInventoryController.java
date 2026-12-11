@@ -2,6 +2,7 @@ package com.infraxen.cloud.controller;
 
 import com.infraxen.cloud.dto.CloudResourceGraphResponse;
 import com.infraxen.cloud.dto.CloudResourceGraphValidationResponse;
+import com.infraxen.cloud.dto.CloudResourceRelationshipResponse;
 import com.infraxen.cloud.dto.CloudResourceResponse;
 import com.infraxen.cloud.dto.PagedResponse;
 import com.infraxen.cloud.service.CloudInventoryService;
@@ -87,6 +88,58 @@ public class CloudInventoryController {
                 organizationId,
                 cloudConnectionId,
                 lifecycleStatus
+        );
+    }
+
+    @GetMapping("/relationships")
+    public PagedResponse<CloudResourceRelationshipResponse> getOrganizationRelationships(
+            @AuthenticationPrincipal User authenticatedUser,
+            @PathVariable UUID organizationId,
+            @RequestParam(required = false) UUID cloudConnectionId,
+            @RequestParam(required = false) String relationshipType,
+            @RequestParam(required = false) UUID sourceResourceId,
+            @RequestParam(required = false) UUID targetResourceId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "createdAt") String sortBy,
+            @RequestParam(defaultValue = "desc") String direction) {
+
+        return cloudInventoryService.getOrganizationRelationships(
+                requireUserId(authenticatedUser),
+                organizationId,
+                cloudConnectionId,
+                relationshipType,
+                sourceResourceId,
+                targetResourceId,
+                page,
+                size,
+                sortBy,
+                direction
+        );
+    }
+
+    @GetMapping("/{resourceId}/relationships")
+    public PagedResponse<CloudResourceRelationshipResponse> getResourceRelationships(
+            @AuthenticationPrincipal User authenticatedUser,
+            @PathVariable UUID organizationId,
+            @PathVariable UUID resourceId,
+            @RequestParam(required = false) String relationshipType,
+            @RequestParam(defaultValue = "ALL") String edgeDirection,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "createdAt") String sortBy,
+            @RequestParam(defaultValue = "desc") String direction) {
+
+        return cloudInventoryService.getResourceRelationships(
+                requireUserId(authenticatedUser),
+                organizationId,
+                resourceId,
+                relationshipType,
+                edgeDirection,
+                page,
+                size,
+                sortBy,
+                direction
         );
     }
 
