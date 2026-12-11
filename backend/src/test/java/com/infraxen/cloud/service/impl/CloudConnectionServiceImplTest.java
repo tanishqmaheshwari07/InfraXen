@@ -140,7 +140,7 @@ class CloudConnectionServiceImplTest {
     }
 
     @Test
-    void getConnections_returnsOrgScopedConnections() {
+    void getConnections_member_returnsOrgScopedConnections() {
         CloudConnection conn = new CloudConnection();
         conn.setId(UUID.randomUUID());
         conn.setOrganizationId(orgId);
@@ -149,8 +149,8 @@ class CloudConnectionServiceImplTest {
         conn.setRegion("us-east-1");
         conn.setStatus("ACTIVE");
 
-        when(authorizationService.requireRole(userId, orgId, OrganizationRole.ADMIN))
-                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.ADMIN));
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.MEMBER));
         when(cloudConnectionRepository.findAllByOrganizationId(orgId))
                 .thenReturn(List.of(conn));
 
@@ -158,7 +158,25 @@ class CloudConnectionServiceImplTest {
 
         assertEquals(1, responses.size());
         assertEquals("Staging AWS", responses.get(0).connectionName());
+        verify(authorizationService).requireMembership(userId, orgId);
         verify(cloudConnectionRepository, never()).findAll();
+    }
+
+    @Test
+    void getConnections_nonMember_throwsForbidden() {
+        when(authorizationService.requireMembership(userId, orgId))
+                .thenThrow(new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "You do not have access to this organization"
+                ));
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> cloudConnectionService.getConnections(userId, orgId)
+        );
+
+        assertEquals(HttpStatus.FORBIDDEN, ex.getStatusCode());
+        verifyNoInteractions(cloudConnectionRepository);
     }
 
     @Test

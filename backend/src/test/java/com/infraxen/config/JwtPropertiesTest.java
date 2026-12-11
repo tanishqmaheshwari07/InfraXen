@@ -20,6 +20,20 @@ class JwtPropertiesTest {
     }
 
     @Test
+    void validate_succeedsForValidBase64UrlSecretWithUnderscoreAndDash() {
+        byte[] raw = new byte[32];
+        for (int i = 0; i < raw.length; i++) {
+            raw[i] = (byte) (i == 0 ? 0xfb : (i == 1 ? 0xff : i + 10));
+        }
+        String base64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        assertTrue(base64Url.contains("_") || base64Url.contains("-"));
+
+        JwtProperties properties = validProperties();
+        properties.setSecret(base64Url);
+        assertDoesNotThrow(properties::validate);
+    }
+
+    @Test
     void validate_failsWhenSecretMissingOrBlank() {
         JwtProperties nullSecret = validProperties();
         nullSecret.setSecret(null);

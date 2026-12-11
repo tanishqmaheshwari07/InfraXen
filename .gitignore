@@ -18,6 +18,12 @@ dist/
 # Logs
 *.log
 
+# Playwright / E2E QA artifacts
+frontend/playwright-report/
+frontend/test-results/
+frontend/e2e/.auth/
+frontend/e2e/screenshots/
+
 # OS
 .DS_Store
 Thumbs.db

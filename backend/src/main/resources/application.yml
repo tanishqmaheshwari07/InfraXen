@@ -2,6 +2,8 @@
 spring:
   application:
     name: infraxen-api
+  config:
+    import: optional:file:../.env[.properties],optional:file:.env[.properties]
 
   datasource:
     url: jdbc:postgresql://localhost:5433/infraxen?options=-c%20TimeZone%3DUTC
@@ -28,8 +30,16 @@ spring:
     port: 5672
     username: ${RABBITMQ_USER:infraxen_user}
     password: ${RABBITMQ_PASSWORD:InfraXenLocalMQ_2026}
+    connection-timeout: 10s
     publisher-confirm-type: correlated
     publisher-returns: true
+    template:
+      retry:
+        enabled: true
+        initial-interval: 1000ms
+        multiplier: 2.0
+        max-interval: 5000ms
+        max-attempts: 3
 
 server:
   port: 8080

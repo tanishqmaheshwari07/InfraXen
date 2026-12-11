@@ -66,6 +66,8 @@ public class CloudDiscoveryRabbitConfig {
 
         factory.setConnectionFactory(connectionFactory);
         factory.setDefaultRequeueRejected(false);
+        factory.setMissingQueuesFatal(false);
+        factory.setRecoveryInterval(5000L);
         factory.setAdviceChain(
                 RetryInterceptorBuilder.stateless()
                         .maxRetries(2)

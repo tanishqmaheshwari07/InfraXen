@@ -75,7 +75,9 @@ public class JwtProperties {
 
         byte[] keyBytes;
         try {
-            keyBytes = Decoders.BASE64.decode(trimmed);
+            keyBytes = (trimmed.indexOf('-') >= 0 || trimmed.indexOf('_') >= 0)
+                    ? Decoders.BASE64URL.decode(trimmed)
+                    : Decoders.BASE64.decode(trimmed);
         } catch (DecodingException | IllegalArgumentException exception) {
             throw new IllegalStateException(
                     propertyName + " must be a valid Base64-encoded secret", exception);

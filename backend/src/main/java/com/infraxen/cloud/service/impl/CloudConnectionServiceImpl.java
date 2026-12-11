@@ -95,11 +95,7 @@ public class CloudConnectionServiceImpl implements CloudConnectionService {
             UUID userId,
             UUID organizationId) {
 
-        authorizationService.requireRole(
-                userId,
-                organizationId,
-                OrganizationRole.ADMIN
-        );
+        authorizationService.requireMembership(userId, organizationId);
 
         return cloudConnectionRepository
                 .findAllByOrganizationId(organizationId)
