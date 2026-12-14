@@ -20,12 +20,15 @@ import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
 import software.amazon.awssdk.services.sts.model.StsException;
+
+import java.time.Duration;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -214,10 +217,17 @@ public class ResourceDiscoveryServiceImpl
     }
 
     protected AwsSessionCredentials assumeCustomerRole(CloudConnection connection) {
-        try (StsClient stsClient = StsClient.builder()
+        ClientOverrideConfiguration timeoutConfig = ClientOverrideConfiguration.builder()
+                .apiCallTimeout(Duration.ofSeconds(30))
+                .apiCallAttemptTimeout(Duration.ofSeconds(10))
+                .build();
+
+        var stsBuilder = StsClient.builder()
                 .region(Region.of(connection.getRegion()))
-                .credentialsProvider(DefaultCredentialsProvider.create())
-                .build()) {
+                .credentialsProvider(DefaultCredentialsProvider.create());
+        stsBuilder.overrideConfiguration(timeoutConfig);
+
+        try (StsClient stsClient = stsBuilder.build()) {
 
             AssumeRoleRequest request = AssumeRoleRequest.builder()
                     .roleArn(connection.getRoleArn())
@@ -255,19 +265,23 @@ public class ResourceDiscoveryServiceImpl
     }
 
     private String sanitizeErrorMessage(Exception exception) {
-        if (exception instanceof StsException stsEx) {
+        Throwable effective = exception;
+        if (effective instanceof IllegalStateException && effective.getCause() instanceof SdkException cause) {
+            effective = cause;
+        }
+        if (effective instanceof StsException stsEx) {
             String code = stsEx.awsErrorDetails() != null
                     ? stsEx.awsErrorDetails().errorCode()
                     : "StsError";
             return "AWS STS role assumption failed (" + code + ")";
         }
-        if (exception instanceof AwsServiceException awsEx) {
+        if (effective instanceof AwsServiceException awsEx) {
             String code = awsEx.awsErrorDetails() != null
                     ? awsEx.awsErrorDetails().errorCode()
                     : "AwsServiceError";
             return "AWS service error during resource discovery (" + code + ")";
         }
-        if (exception instanceof SdkException) {
+        if (effective instanceof SdkException) {
             return "AWS communication error during resource discovery";
         }
         if (isPersistenceFailure(exception)) {

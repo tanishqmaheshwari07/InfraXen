@@ -16,6 +16,7 @@ interface UiState {
   setMobileInspectorOpen: (open: boolean) => void;
   setSelectedInspectorResourceId: (id: string | null) => void;
   selectResource: (id: string, isDesktopLg: boolean) => void;
+  resetUiState: () => void;
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -40,4 +41,10 @@ export const useUiStore = create<UiState>((set) => ({
       inspectorOpen: isDesktopLg ? true : state.inspectorOpen,
       mobileInspectorOpen: isDesktopLg ? false : true,
     })),
+  resetUiState: () =>
+    set({
+      selectedInspectorResourceId: null,
+      mobileInspectorOpen: false,
+      mobileNavOpen: false,
+    }),
 }));

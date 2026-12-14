@@ -2,6 +2,7 @@ import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
 import { createBrowserRouter } from 'react-router-dom';
 import { GuestRoute, ProtectedRoute } from '@/components/auth/RouteGuards';
 import { PageLoader } from '@/components/ui';
+import { RouteErrorBoundary } from '@/components/ui/RouteErrorBoundary';
 import { AppShell } from '@/layouts/AppShell';
 import { LandingPage } from '@/pages/LandingPage';
 
@@ -35,6 +36,10 @@ const GraphValidationPage = lazyNamed(
   () => import('@/pages/GraphValidationPage'),
   'GraphValidationPage',
 );
+const InfrastructureInsightsPage = lazyNamed(
+  () => import('@/pages/InfrastructureInsightsPage'),
+  'InfrastructureInsightsPage',
+);
 const SyncHistoryPage = lazyNamed(() => import('@/pages/SyncHistoryPage'), 'SyncHistoryPage');
 const OrganizationSettingsPage = lazyNamed(
   () => import('@/pages/OrganizationSettingsPage'),
@@ -63,9 +68,11 @@ export const router = createBrowserRouter([
   {
     path: '/',
     element: <LandingPage />,
+    errorElement: <RouteErrorBoundary />,
   },
   {
     element: <GuestRoute />,
+    errorElement: <RouteErrorBoundary />,
     children: [
       {
         path: '/login',
@@ -79,10 +86,12 @@ export const router = createBrowserRouter([
   },
   {
     element: <ProtectedRoute />,
+    errorElement: <RouteErrorBoundary />,
     children: [
       {
         path: '/app',
         element: <AppShell />,
+        errorElement: <RouteErrorBoundary />,
         children: [
           {
             index: true,
@@ -103,6 +112,14 @@ export const router = createBrowserRouter([
           {
             path: 'validation',
             element: withSuspense(<GraphValidationPage />, false, 'Loading graph validation...'),
+          },
+          {
+            path: 'insights',
+            element: withSuspense(
+              <InfrastructureInsightsPage />,
+              false,
+              'Loading infrastructure insights...',
+            ),
           },
           {
             path: 'sync-history',

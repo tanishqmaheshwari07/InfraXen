@@ -373,9 +373,11 @@ public class CloudSyncPersistenceService {
         OffsetDateTime now = OffsetDateTime.now();
         if ("QUEUED".equals(connection.getSyncStatus())
                 || "IN_PROGRESS".equals(connection.getSyncStatus())) {
-            boolean isStaleLock = connection.getLastSyncAttemptAt() != null
-                    && connection.getLastSyncAttemptAt()
-                            .isBefore(now.minusMinutes(STALE_IN_PROGRESS_MINUTES));
+            OffsetDateTime lockTimestamp = connection.getLastSyncAttemptAt() != null
+                    ? connection.getLastSyncAttemptAt()
+                    : connection.getUpdatedAt();
+            boolean isStaleLock = lockTimestamp != null
+                    && lockTimestamp.isBefore(now.minusMinutes(STALE_IN_PROGRESS_MINUTES));
             if (!isStaleLock) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,

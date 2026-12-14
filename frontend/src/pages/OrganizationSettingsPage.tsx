@@ -18,7 +18,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Badge,
   Button,
@@ -43,6 +43,7 @@ import {
 } from '@/services/organizationService';
 import { useAuthStore } from '@/stores/authStore';
 import { usePreferencesStore } from '@/stores/preferencesStore';
+import { useUiStore } from '@/stores/uiStore';
 
 function roleBadgeVariant(role: OrganizationRole | string): BadgeVariant {
   switch (role.toUpperCase()) {
@@ -71,6 +72,9 @@ function formatDateTime(iso: string | null | undefined): string {
 export function OrganizationSettingsPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const location = useLocation();
+  const setSelectedInspectorResourceId = useUiStore((s) => s.setSelectedInspectorResourceId);
+  const setMobileInspectorOpen = useUiStore((s) => s.setMobileInspectorOpen);
   const {
     user,
     activeOrganizationId,
@@ -146,7 +150,13 @@ export function OrganizationSettingsPage() {
   const switchOrgMutation = useMutation({
     mutationFn: (targetId: string) => organizationService.switchOrganization(targetId),
     onSuccess: (res) => {
+      setSelectedInspectorResourceId(null);
+      setMobileInspectorOpen(false);
+      if (location.search) {
+        navigate(location.pathname, { replace: true });
+      }
       setActiveOrganizationId(res.organizationId);
+      void queryClient.invalidateQueries({ queryKey: ['organizations'] });
       setBanner({
         type: 'success',
         message: `Switched workspace to ${res.name} (${res.role}).`,

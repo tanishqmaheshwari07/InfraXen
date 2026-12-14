@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { queryClient } from '@/lib/queryClient';
+import { useUiStore } from '@/stores/uiStore';
 
 export interface AuthUser {
   id: string;
@@ -102,14 +103,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   updateTokens: ({ accessToken, refreshToken }) => {
     const { user, activeOrganizationId, rememberSession } = get();
-    if (user) {
-      writePersistedSession({
-        refreshToken,
-        user,
-        activeOrganizationId,
-        rememberSession,
-      });
-    }
+    if (!user) return;
+    writePersistedSession({
+      refreshToken,
+      user,
+      activeOrganizationId,
+      rememberSession,
+    });
     set({ accessToken, refreshToken, isHydrating: false });
   },
 
@@ -131,6 +131,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   clearSession: () => {
     writePersistedSession(null);
     queryClient.clear();
+    useUiStore.getState().resetUiState();
     set({
       accessToken: null,
       refreshToken: null,

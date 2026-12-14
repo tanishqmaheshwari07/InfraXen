@@ -10,12 +10,15 @@ import org.springframework.stereotype.Component;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.Bucket;
 import software.amazon.awssdk.services.s3.model.GetBucketLocationRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketLocationResponse;
+
+import java.time.Duration;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -34,12 +37,19 @@ public class AwsS3DiscoveryAdapter {
 
         List<CloudResource> resources = new ArrayList<>();
 
-        try (S3Client s3Client = S3Client.builder()
+        ClientOverrideConfiguration timeoutConfig = ClientOverrideConfiguration.builder()
+                .apiCallTimeout(Duration.ofSeconds(30))
+                .apiCallAttemptTimeout(Duration.ofSeconds(10))
+                .build();
+
+        var s3Builder = S3Client.builder()
                 .region(Region.of(connection.getRegion()))
                 .credentialsProvider(
                         StaticCredentialsProvider.create(credentials)
-                )
-                .build()) {
+                );
+        s3Builder.overrideConfiguration(timeoutConfig);
+
+        try (S3Client s3Client = s3Builder.build()) {
 
             for (Bucket bucket : s3Client.listBucketsPaginator().buckets()) {
 

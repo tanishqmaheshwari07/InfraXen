@@ -4,6 +4,7 @@ import { MotionConfig } from 'framer-motion';
 import { RouterProvider } from 'react-router-dom';
 import { router } from '@/app/router';
 import { ToastViewport } from '@/components/ui';
+import { coordinateTokenRefresh, isTerminalRefreshError } from '@/lib/apiClient';
 import { queryClient } from '@/lib/queryClient';
 import { authService } from '@/services/authService';
 import { useAuthStore } from '@/stores/authStore';
@@ -20,16 +21,21 @@ export function ensureSessionHydrated(): Promise<void> {
   }
 
   if (!hydrationPromise) {
-    hydrationPromise = authService
-      .refresh(refreshToken)
-      .then((data) => {
-        updateTokens({
-          accessToken: data.accessToken,
-          refreshToken: data.refreshToken,
-        });
-      })
-      .catch(() => {
-        clearSession();
+    hydrationPromise = coordinateTokenRefresh(async () => {
+      const data = await authService.refresh(refreshToken);
+      updateTokens({
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+      });
+      return data.accessToken;
+    })
+      .then(() => undefined)
+      .catch((err: unknown) => {
+        if (isTerminalRefreshError(err)) {
+          clearSession();
+        } else {
+          setHydrating(false);
+        }
       })
       .finally(() => {
         hydrationPromise = null;

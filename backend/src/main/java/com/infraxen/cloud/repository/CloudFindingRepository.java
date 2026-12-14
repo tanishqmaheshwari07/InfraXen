@@ -57,6 +57,11 @@ public interface CloudFindingRepository extends JpaRepository<CloudFinding, UUID
             @Param("activeStatuses") Collection<CloudFindingStatus> activeStatuses
     );
 
+    List<CloudFinding> findAllByOrganizationIdAndStatusIn(
+            UUID organizationId,
+            Collection<CloudFindingStatus> statuses
+    );
+
     List<CloudFinding> findAllByOrganizationIdAndCloudConnectionIdAndStatusIn(
             UUID organizationId,
             UUID cloudConnectionId,

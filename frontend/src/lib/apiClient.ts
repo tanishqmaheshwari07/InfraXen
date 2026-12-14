@@ -27,7 +27,32 @@ export const apiClient = axios.create({
   },
 });
 
-let refreshPromise: Promise<string> | null = null;
+let activeRefreshPromise: Promise<string> | null = null;
+
+function extractErrorStatus(err: unknown): number {
+  if (axios.isAxiosError(err)) {
+    return err.response?.status ?? 0;
+  }
+  if (typeof err === 'object' && err !== null && 'status' in err) {
+    const status = (err as { status?: unknown }).status;
+    if (typeof status === 'number') return status;
+  }
+  return 0;
+}
+
+export function isTerminalRefreshError(err: unknown): boolean {
+  const status = extractErrorStatus(err);
+  return status === 400 || status === 401 || status === 403;
+}
+
+export function coordinateTokenRefresh(executor: () => Promise<string>): Promise<string> {
+  if (!activeRefreshPromise) {
+    activeRefreshPromise = executor().finally(() => {
+      activeRefreshPromise = null;
+    });
+  }
+  return activeRefreshPromise;
+}
 
 async function refreshAccessToken(): Promise<string> {
   const { refreshToken, updateTokens, clearSession } = useAuthStore.getState();
@@ -36,21 +61,29 @@ async function refreshAccessToken(): Promise<string> {
     throw new Error('No refresh token available');
   }
 
-  try {
-    const response = await axios.post<{
-      accessToken: string;
-      refreshToken: string;
-    }>(`${API_BASE_URL}/auth/refresh`, { refreshToken });
+  return coordinateTokenRefresh(async () => {
+    try {
+      const response = await axios.post<{
+        accessToken: string;
+        refreshToken: string;
+      }>(
+        `${API_BASE_URL}/auth/refresh`,
+        { refreshToken },
+        { timeout: 15_000 },
+      );
 
-    updateTokens({
-      accessToken: response.data.accessToken,
-      refreshToken: response.data.refreshToken,
-    });
-    return response.data.accessToken;
-  } catch (err) {
-    clearSession();
-    throw err;
-  }
+      updateTokens({
+        accessToken: response.data.accessToken,
+        refreshToken: response.data.refreshToken,
+      });
+      return response.data.accessToken;
+    } catch (err) {
+      if (isTerminalRefreshError(err)) {
+        clearSession();
+      }
+      throw err;
+    }
+  });
 }
 
 function buildSafeErrorMessage(status: number, body?: BackendErrorBody): string {
@@ -92,12 +125,7 @@ apiClient.interceptors.response.use(
       if (refreshToken) {
         originalRequest._retry = true;
         try {
-          if (!refreshPromise) {
-            refreshPromise = refreshAccessToken().finally(() => {
-              refreshPromise = null;
-            });
-          }
-          const newAccessToken = await refreshPromise;
+          const newAccessToken = await refreshAccessToken();
           originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
           return apiClient(originalRequest);
         } catch {

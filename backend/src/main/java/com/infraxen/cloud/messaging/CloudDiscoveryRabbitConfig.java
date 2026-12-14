@@ -1,5 +1,6 @@
 package com.infraxen.cloud.messaging;
 
+import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
@@ -11,6 +12,8 @@ import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFacto
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.time.Duration;
 
 @Configuration
 @EnableRabbit
@@ -70,8 +73,13 @@ public class CloudDiscoveryRabbitConfig {
         factory.setRecoveryInterval(5000L);
         factory.setAdviceChain(
                 RetryInterceptorBuilder.stateless()
-                        .maxRetries(2)
-                        .backOffOptions(1000L, 2.0, 4000L)
+                        .configureRetryPolicy(policy -> policy
+                                .maxRetries(2)
+                                .delay(Duration.ofMillis(1000L))
+                                .multiplier(2.0)
+                                .maxDelay(Duration.ofMillis(4000L))
+                                .excludes(AmqpRejectAndDontRequeueException.class)
+                        )
                         .recoverer(cloudDiscoveryMessageRecoverer)
                         .build()
         );

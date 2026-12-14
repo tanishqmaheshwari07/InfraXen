@@ -11,12 +11,15 @@ import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
 import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
+
+import java.time.Duration;
 
 @Service
 public class AwsRoleVerificationServiceImpl
@@ -29,11 +32,17 @@ public class AwsRoleVerificationServiceImpl
     public String verifyRoleAndGetAccountId(CloudConnection connection) {
 
         Region region = Region.of(connection.getRegion());
+        ClientOverrideConfiguration timeoutConfig = ClientOverrideConfiguration.builder()
+                .apiCallTimeout(Duration.ofSeconds(30))
+                .apiCallAttemptTimeout(Duration.ofSeconds(10))
+                .build();
 
-        try (StsClient stsClient = StsClient.builder()
+        var baseBuilder = StsClient.builder()
                 .region(region)
-                .credentialsProvider(DefaultCredentialsProvider.create())
-                .build()) {
+                .credentialsProvider(DefaultCredentialsProvider.create());
+        baseBuilder.overrideConfiguration(timeoutConfig);
+
+        try (StsClient stsClient = baseBuilder.build()) {
 
             AssumeRoleRequest assumeRoleRequest = AssumeRoleRequest.builder()
                     .roleArn(connection.getRoleArn())
@@ -54,12 +63,14 @@ public class AwsRoleVerificationServiceImpl
                             credentials.sessionToken()
                     );
 
-            try (StsClient assumedRoleStsClient = StsClient.builder()
+            var assumedBuilder = StsClient.builder()
                     .region(region)
                     .credentialsProvider(
                             StaticCredentialsProvider.create(temporaryCredentials)
-                    )
-                    .build()) {
+                    );
+            assumedBuilder.overrideConfiguration(timeoutConfig);
+
+            try (StsClient assumedRoleStsClient = assumedBuilder.build()) {
 
                 GetCallerIdentityResponse identityResponse =
                         assumedRoleStsClient.getCallerIdentity();

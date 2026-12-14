@@ -8,6 +8,7 @@ import { FeatureAccordionSection } from '@/components/landing/FeatureAccordionSe
 import { GovernanceSection } from '@/components/landing/GovernanceSection';
 import { WorkflowStoriesSection } from '@/components/landing/WorkflowStoriesSection';
 import { MagneticButton, MotionReveal } from '@/components/motion/MotionPrimitives';
+import { SafeErrorBoundary } from '@/components/ui/RouteErrorBoundary';
 import { useToastStore } from '@/stores/toastStore';
 
 const HeroOrbitalScene = lazy(() =>
@@ -208,9 +209,11 @@ export function LandingPage() {
         ref={heroSectionRef}
         className="relative overflow-hidden border-b border-hairline"
       >
-        <Suspense fallback={null}>
-          <HeroOrbitalScene containerRef={heroSectionRef} />
-        </Suspense>
+        <SafeErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <HeroOrbitalScene containerRef={heroSectionRef} />
+          </Suspense>
+        </SafeErrorBoundary>
         <div className="hero-vignette absolute inset-0 pointer-events-none z-[1]" />
 
         <div className="relative z-10 max-w-7xl mx-auto px-6 lg:px-8 pt-28 pb-20 sm:pt-36 sm:pb-24">

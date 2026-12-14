@@ -21,15 +21,15 @@ export function HeroOrbitalScene({ containerRef }: HeroOrbitalSceneProps) {
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     let renderer: THREE.WebGLRenderer;
+    let envTex: THREE.Texture;
+    const scene = new THREE.Scene();
     try {
       renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+      envTex = createNeutralStudioEnv(renderer);
+      scene.environment = envTex;
     } catch {
       return;
     }
-
-    const scene = new THREE.Scene();
-    const envTex = createNeutralStudioEnv(renderer);
-    scene.environment = envTex;
 
     const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
     camera.position.set(0, 0, 13.5);

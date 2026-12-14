@@ -9,6 +9,7 @@ import {
   CloudCog,
   History,
   LayoutDashboard,
+  Lightbulb,
   LogOut,
   Menu,
   Network,
@@ -42,6 +43,7 @@ const RAIL_ITEMS = [
   { to: '/app/resources', label: 'Inventory', icon: Boxes },
   { to: '/app/connections', label: 'Cloud Connections', icon: CloudCog },
   { to: '/app/validation', label: 'Graph Validation', icon: ShieldCheck },
+  { to: '/app/insights', label: 'Insights', icon: Lightbulb },
   { to: '/app/sync-history', label: 'Sync History', icon: History },
   { to: '/app/settings', label: 'Organization Settings', icon: Settings },
 ] as const;
@@ -87,6 +89,7 @@ export function AppShell() {
   const [switchingOrg, setSwitchingOrg] = useState(false);
   const activityRef = useRef<HTMLDivElement | null>(null);
   const profileRef = useRef<HTMLDivElement | null>(null);
+  const pendingOrgSwitchRef = useRef<string | null>(null);
   const mobileNavDialogRef = useDialogFocusTrap(mobileNavOpen, () => setMobileNavOpen(false));
 
   const {
@@ -138,9 +141,15 @@ export function AppShell() {
     setSwitchingOrg(true);
     try {
       const switched = await organizationService.switchOrganization(nextOrgId);
-      setActiveOrganizationId(switched.organizationId);
       setSelectedInspectorResourceId(null);
       setMobileInspectorOpen(false);
+      if (location.search) {
+        pendingOrgSwitchRef.current = switched.organizationId;
+        navigate(location.pathname, { replace: true });
+      } else {
+        pendingOrgSwitchRef.current = null;
+        setActiveOrganizationId(switched.organizationId);
+      }
       void queryClient.invalidateQueries({ queryKey: ['organizations'] });
       showToast(`Environment switched to ${switched.name}`);
     } catch {
@@ -149,6 +158,14 @@ export function AppShell() {
       setSwitchingOrg(false);
     }
   }
+
+  useEffect(() => {
+    if (pendingOrgSwitchRef.current && !location.search) {
+      const nextOrgId = pendingOrgSwitchRef.current;
+      pendingOrgSwitchRef.current = null;
+      setActiveOrganizationId(nextOrgId);
+    }
+  }, [location.search, setActiveOrganizationId]);
 
   useEffect(() => {
     if (organizations.length > 0) {
@@ -513,7 +530,10 @@ export function AppShell() {
         {/* LEFT COLLAPSIBLE RESOURCE EXPLORER (250px) */}
         {explorerOpen && (
           <aside className="w-[250px] bg-surface border-r border-hairline flex-col shrink-0 hidden md:flex min-h-0">
-            <ResourceExplorerPane organizationId={activeOrganizationId} />
+            <ResourceExplorerPane
+              key={activeOrganizationId ?? 'no-org'}
+              organizationId={activeOrganizationId}
+            />
           </aside>
         )}
 
@@ -525,7 +545,10 @@ export function AppShell() {
         {/* RIGHT RESOURCE INSPECTOR DRAWER (300px desktop lg+ only) */}
         {inspectorOpen && (
           <aside className="w-[300px] bg-surface border-l border-hairline flex-col shrink-0 hidden lg:flex min-h-0 overflow-hidden">
-            <ResourceInspectorPane organizationId={activeOrganizationId} />
+            <ResourceInspectorPane
+              key={activeOrganizationId ?? 'no-org'}
+              organizationId={activeOrganizationId}
+            />
           </aside>
         )}
       </div>

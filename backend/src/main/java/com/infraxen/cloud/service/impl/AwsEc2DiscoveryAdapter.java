@@ -11,9 +11,12 @@ import org.springframework.stereotype.Component;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.*;
+
+import java.time.Duration;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -613,10 +616,15 @@ public class AwsEc2DiscoveryAdapter {
     private Ec2Client buildEc2Client(
             CloudConnection connection,
             AwsSessionCredentials credentials) {
-        return Ec2Client.builder()
-                .region(Region.of(connection.getRegion()))
-                .credentialsProvider(StaticCredentialsProvider.create(credentials))
+        ClientOverrideConfiguration timeoutConfig = ClientOverrideConfiguration.builder()
+                .apiCallTimeout(Duration.ofSeconds(30))
+                .apiCallAttemptTimeout(Duration.ofSeconds(10))
                 .build();
+        var ec2Builder = Ec2Client.builder()
+                .region(Region.of(connection.getRegion()))
+                .credentialsProvider(StaticCredentialsProvider.create(credentials));
+        ec2Builder.overrideConfiguration(timeoutConfig);
+        return ec2Builder.build();
     }
 
     private String extractNameTag(List<Tag> tags, String fallback) {
