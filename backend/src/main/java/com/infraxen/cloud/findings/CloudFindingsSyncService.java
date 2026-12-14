@@ -9,7 +9,8 @@ import com.infraxen.cloud.repository.CloudConnectionRepository;
 import com.infraxen.cloud.repository.CloudResourceRelationshipRepository;
 import com.infraxen.cloud.repository.CloudResourceRepository;
 import com.infraxen.cloud.repository.CloudSyncHistoryRepository;
-import lombok.RequiredArgsConstructor;
+import com.infraxen.cloud.service.impl.CloudHealthSnapshotService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,7 +20,6 @@ import java.util.List;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 public class CloudFindingsSyncService {
 
     private static final List<String> ACTIVE_SYNC_STATUSES = List.of("QUEUED", "IN_PROGRESS");
@@ -30,6 +30,43 @@ public class CloudFindingsSyncService {
     private final CloudResourceRelationshipRepository cloudResourceRelationshipRepository;
     private final DeterministicFindingsEngine findingsEngine;
     private final CloudFindingsReconciler findingsReconciler;
+    private final CloudHealthSnapshotService cloudHealthSnapshotService;
+
+    public CloudFindingsSyncService(
+            CloudConnectionRepository cloudConnectionRepository,
+            CloudSyncHistoryRepository cloudSyncHistoryRepository,
+            CloudResourceRepository cloudResourceRepository,
+            CloudResourceRelationshipRepository cloudResourceRelationshipRepository,
+            DeterministicFindingsEngine findingsEngine,
+            CloudFindingsReconciler findingsReconciler) {
+        this(
+                cloudConnectionRepository,
+                cloudSyncHistoryRepository,
+                cloudResourceRepository,
+                cloudResourceRelationshipRepository,
+                findingsEngine,
+                findingsReconciler,
+                null
+        );
+    }
+
+    @Autowired
+    public CloudFindingsSyncService(
+            CloudConnectionRepository cloudConnectionRepository,
+            CloudSyncHistoryRepository cloudSyncHistoryRepository,
+            CloudResourceRepository cloudResourceRepository,
+            CloudResourceRelationshipRepository cloudResourceRelationshipRepository,
+            DeterministicFindingsEngine findingsEngine,
+            CloudFindingsReconciler findingsReconciler,
+            CloudHealthSnapshotService cloudHealthSnapshotService) {
+        this.cloudConnectionRepository = cloudConnectionRepository;
+        this.cloudSyncHistoryRepository = cloudSyncHistoryRepository;
+        this.cloudResourceRepository = cloudResourceRepository;
+        this.cloudResourceRelationshipRepository = cloudResourceRelationshipRepository;
+        this.findingsEngine = findingsEngine;
+        this.findingsReconciler = findingsReconciler;
+        this.cloudHealthSnapshotService = cloudHealthSnapshotService;
+    }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public List<CloudFinding> reconcileAfterSuccessfulSync(
@@ -91,6 +128,16 @@ public class CloudFindingsSyncService {
             return List.of();
         }
 
-        return findingsReconciler.reconcile(organizationId, connectionId, evaluated, evaluatedAt);
+        List<CloudFinding> reconciled =
+                findingsReconciler.reconcile(organizationId, connectionId, evaluated, evaluatedAt);
+        if (cloudHealthSnapshotService != null) {
+            cloudHealthSnapshotService.recordSnapshotAfterSuccessfulSync(
+                    connection,
+                    syncRunId,
+                    resources,
+                    evaluatedAt
+            );
+        }
+        return reconciled;
     }
 }

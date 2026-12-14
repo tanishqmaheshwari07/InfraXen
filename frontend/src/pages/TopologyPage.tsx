@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Background,
@@ -40,8 +40,15 @@ import {
   type CloudRelationshipEdgeData,
   type CloudResourceNodeData,
 } from '@/components/topology/topologyLayout';
-import { Badge, Button, Card, CardContent, Input, Skeleton } from '@/components/ui';
+import {
+  TOPOLOGY_RISK_SEVERITIES,
+  buildNodeRiskMap,
+  type NodeRiskSummary,
+  type TopologyRiskOverlayState,
+} from '@/components/topology/topologyRisk';
+import { Badge, Button, Card, CardContent, Input, Skeleton, type BadgeVariant } from '@/components/ui';
 import { useIsDesktopLg } from '@/hooks/useMediaQuery';
+import { useTopologyRiskFindings } from '@/hooks/useTopologyRiskFindings';
 import type { NormalizedApiError } from '@/lib/apiClient';
 import { cn } from '@/lib/cn';
 import {
@@ -56,6 +63,7 @@ import { topologyService } from '@/services/topologyService';
 import { useAuthStore } from '@/stores/authStore';
 import { usePreferencesStore } from '@/stores/preferencesStore';
 import { useUiStore } from '@/stores/uiStore';
+import type { CloudFindingSeverity } from '@/types/findings';
 
 const nodeTypes: NodeTypes = {
   cloudResource: CloudResourceNode,
@@ -66,6 +74,30 @@ const edgeTypes: EdgeTypes = {
 };
 
 const LIFECYCLE_FILTERS: LifecycleStatus[] = ['ACTIVE', 'STALE', 'DELETED'];
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const SEVERITY_LEGEND_PILLS: Record<CloudFindingSeverity, string> = {
+  CRITICAL: 'badge-crimson font-semibold',
+  HIGH: 'bg-orange-50 text-orange-700 border border-orange-200 font-semibold',
+  MEDIUM: 'badge-amber',
+  LOW: 'badge-neutral',
+  INFO: 'bg-accent-soft text-workspace border border-blue-200',
+};
+
+function findingSeverityBadgeVariant(severity: CloudFindingSeverity): BadgeVariant {
+  switch (severity) {
+    case 'CRITICAL':
+    case 'HIGH':
+      return 'danger';
+    case 'MEDIUM':
+      return 'warning';
+    case 'INFO':
+      return 'accent';
+    case 'LOW':
+    default:
+      return 'neutral';
+  }
+}
 
 function TopologyWorkspace() {
   const { activeOrganizationId } = useAuthStore();
@@ -80,6 +112,8 @@ function TopologyWorkspace() {
   const rawConnParam = searchParams.get('cloudConnectionId') ?? '';
   const rawLifecycleParam = searchParams.get('lifecycleStatus');
   const rawTypeParam = searchParams.get('resourceType');
+  const rawRiskSeverityParam = searchParams.get('riskSeverity');
+  const rawResourceIdParam = searchParams.get('resourceId');
 
   const lifecycleStatus = parseEnumParam(
     rawLifecycleParam,
@@ -87,6 +121,14 @@ function TopologyWorkspace() {
     defaultLifecycleFilter,
   );
   const resourceTypeFilter = parseAllowedStringParam(rawTypeParam, SUPPORTED_RESOURCE_TYPES);
+  const riskSeverityFilter = parseAllowedStringParam(
+    rawRiskSeverityParam,
+    TOPOLOGY_RISK_SEVERITIES,
+  ) as CloudFindingSeverity | '';
+  const urlResourceId =
+    rawResourceIdParam && UUID_REGEX.test(rawResourceIdParam.trim())
+      ? rawResourceIdParam.trim()
+      : '';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showMinimap, setShowMinimap] = useState(defaultMinimap);
@@ -94,6 +136,7 @@ function TopologyWorkspace() {
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<Edge<CloudRelationshipEdgeData> | null>(null);
+  const [dismissedMissingResourceId, setDismissedMissingResourceId] = useState<string | null>(null);
 
   const { data: organizations = [] } = useQuery({
     queryKey: ['organizations'],
@@ -143,6 +186,33 @@ function TopologyWorkspace() {
     }
   }, [rawLifecycleParam, setSearchParams]);
 
+  useEffect(() => {
+    if (rawResourceIdParam && !urlResourceId) {
+      syncUrlSearchParams(setSearchParams, { resourceId: null });
+    }
+  }, [rawResourceIdParam, urlResourceId, setSearchParams]);
+
+  const prevOrgIdRef = useRef<string | null>(orgId);
+  useEffect(() => {
+    const prev = prevOrgIdRef.current;
+    prevOrgIdRef.current = orgId;
+    if (prev && orgId && prev !== orgId) {
+      setSelectedNodeId(null);
+      setSelectedEdge(null);
+      setDismissedMissingResourceId(null);
+      useUiStore.getState().setSelectedInspectorResourceId(null);
+      syncUrlSearchParams(setSearchParams, {
+        cloudConnectionId: null,
+        resourceType: null,
+        riskSeverity: null,
+        resourceId: null,
+      });
+    }
+  }, [orgId, setSearchParams]);
+
+  const connectionsReadyForQuery =
+    Boolean(orgId) && (!rawConnParam || (connsFetched && !connsLoading));
+
   const graphQuery = useQuery({
     queryKey: ['resource-graph', orgId, connectionId || 'ALL', lifecycleStatus],
     queryFn: () =>
@@ -151,8 +221,28 @@ function TopologyWorkspace() {
         lifecycleStatus,
         limit: 500,
       }),
-    enabled: Boolean(orgId) && (!rawConnParam || (connsFetched && !connsLoading)),
+    enabled: connectionsReadyForQuery,
   });
+
+  const riskQuery = useTopologyRiskFindings(
+    orgId,
+    connectionId || null,
+    connectionsReadyForQuery,
+  );
+
+  const riskOverlayState: TopologyRiskOverlayState =
+    riskQuery.isLoading || (Boolean(rawConnParam) && (!connsFetched || connsLoading))
+      ? 'loading'
+      : riskQuery.isError
+        ? 'unavailable'
+        : 'ready';
+
+  const nodeRiskMap = useMemo<Map<string, NodeRiskSummary>>(() => {
+    if (riskOverlayState !== 'ready') {
+      return new Map<string, NodeRiskSummary>();
+    }
+    return buildNodeRiskMap(riskQuery.data?.findings ?? []);
+  }, [riskOverlayState, riskQuery.data]);
 
   const rawGraph = graphQuery.data;
 
@@ -191,11 +281,33 @@ function TopologyWorkspace() {
     baseLayout.flowEdges,
   );
 
+  const setCenterRef = useRef(setCenter);
+  setCenterRef.current = setCenter;
+  const selectResourceRef = useRef(selectResource);
+  selectResourceRef.current = selectResource;
+
   useEffect(() => {
     setNodes(baseLayout.flowNodes);
     setEdges(baseLayout.flowEdges);
-    setSelectedNodeId(null);
     setSelectedEdge(null);
+
+    if (urlResourceId) {
+      const target = baseLayout.flowNodes.find((n) => n.id === urlResourceId);
+      if (target) {
+        setSelectedNodeId(target.id);
+        selectResourceRef.current(target.id, isDesktopLg);
+        const timer = setTimeout(() => {
+          void setCenterRef.current(target.position.x + 120, target.position.y + 40, {
+            zoom: 1.05,
+            duration: 320,
+          });
+        }, 40);
+        return () => clearTimeout(timer);
+      }
+      setSelectedNodeId(null);
+    } else {
+      setSelectedNodeId(null);
+    }
 
     if (baseLayout.flowNodes.length > 0) {
       const timer = setTimeout(() => {
@@ -203,7 +315,7 @@ function TopologyWorkspace() {
       }, 40);
       return () => clearTimeout(timer);
     }
-  }, [baseLayout, setNodes, setEdges, fitView]);
+  }, [baseLayout, urlResourceId, setNodes, setEdges, fitView, isDesktopLg]);
 
   // Adjacency highlighting on hover or selection without recreating layout positions
   const focusId = hoveredNodeId ?? selectedNodeId ?? selectedInspectorResourceId;
@@ -224,11 +336,18 @@ function TopologyWorkspace() {
   useEffect(() => {
     setNodes((prev) =>
       prev.map((node) => {
-        const isHighlighted = adjacency ? adjacency.connectedNodes.has(node.id) : false;
-        const isDimmed = adjacency ? !adjacency.connectedNodes.has(node.id) : false;
+        const riskSummary = nodeRiskMap.get(node.id);
+        const isHighlighted = adjacency
+          ? adjacency.connectedNodes.has(node.id)
+          : Boolean(riskSeverityFilter && riskSummary?.highestSeverity === riskSeverityFilter);
+        const isDimmed = adjacency
+          ? !adjacency.connectedNodes.has(node.id)
+          : Boolean(riskSeverityFilter && riskSummary?.highestSeverity !== riskSeverityFilter);
         if (
           node.data.isHighlighted === isHighlighted &&
-          node.data.isDimmed === isDimmed
+          node.data.isDimmed === isDimmed &&
+          node.data.riskSummary === riskSummary &&
+          node.data.riskState === riskOverlayState
         ) {
           return node;
         }
@@ -238,6 +357,8 @@ function TopologyWorkspace() {
             ...node.data,
             isHighlighted,
             isDimmed,
+            riskSummary,
+            riskState: riskOverlayState,
           },
         };
       }),
@@ -270,15 +391,16 @@ function TopologyWorkspace() {
         };
       }),
     );
-  }, [adjacency, setNodes, setEdges]);
+  }, [adjacency, nodeRiskMap, riskOverlayState, riskSeverityFilter, setNodes, setEdges]);
 
   const handleNodeClick = useCallback(
     (_: unknown, node: Node<CloudResourceNodeData>) => {
       setSelectedNodeId(node.id);
       setSelectedEdge(null);
       selectResource(node.id, isDesktopLg);
+      syncUrlSearchParams(setSearchParams, { resourceId: node.id });
     },
-    [selectResource, isDesktopLg],
+    [selectResource, isDesktopLg, setSearchParams],
   );
 
   const handleEdgeClick = useCallback((_: unknown, edge: Edge<CloudRelationshipEdgeData>) => {
@@ -289,7 +411,10 @@ function TopologyWorkspace() {
   const handlePaneClick = useCallback(() => {
     setSelectedNodeId(null);
     setSelectedEdge(null);
-  }, []);
+    if (urlResourceId) {
+      syncUrlSearchParams(setSearchParams, { resourceId: null });
+    }
+  }, [urlResourceId, setSearchParams]);
 
   function focusFirstSearchMatch(event: FormEvent) {
     event.preventDefault();
@@ -309,8 +434,44 @@ function TopologyWorkspace() {
       cloudConnectionId: null,
       resourceType: null,
       lifecycleStatus: null,
+      riskSeverity: null,
+      resourceId: null,
     });
   }
+
+  const missingRequestedResource =
+    Boolean(urlResourceId) &&
+    Boolean(rawGraph) &&
+    !graphQuery.isLoading &&
+    dismissedMissingResourceId !== urlResourceId &&
+    !filteredGraph.nodes.some((n) => n.id === urlResourceId);
+
+  const riskCountsBySeverity = useMemo(() => {
+    const counts: Record<CloudFindingSeverity, number> = {
+      CRITICAL: 0,
+      HIGH: 0,
+      MEDIUM: 0,
+      LOW: 0,
+      INFO: 0,
+    };
+    for (const node of filteredGraph.nodes) {
+      const summary = nodeRiskMap.get(node.id);
+      if (summary) {
+        counts[summary.highestSeverity]++;
+      }
+    }
+    return counts;
+  }, [filteredGraph.nodes, nodeRiskMap]);
+
+  const selectedNodeRisk = useMemo(() => {
+    if (!selectedNodeId) return null;
+    return nodeRiskMap.get(selectedNodeId) ?? null;
+  }, [selectedNodeId, nodeRiskMap]);
+
+  const selectedNodeData = useMemo(() => {
+    if (!selectedNodeId) return null;
+    return (rawGraph?.nodes ?? []).find((n) => n.id === selectedNodeId) ?? null;
+  }, [selectedNodeId, rawGraph?.nodes]);
 
   const hasClientFilter = Boolean(resourceTypeFilter || searchQuery.trim());
   const availableTypes = useMemo(() => {
@@ -361,8 +522,11 @@ function TopologyWorkspace() {
             <Button
               variant="secondary"
               size="sm"
-              loading={graphQuery.isFetching}
-              onClick={() => void graphQuery.refetch()}
+              loading={graphQuery.isFetching || riskQuery.isFetching}
+              onClick={() => {
+                void graphQuery.refetch();
+                void riskQuery.refetch();
+              }}
               leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
             >
               Refresh Graph
@@ -486,6 +650,115 @@ function TopologyWorkspace() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Risk Legend & Severity Filter */}
+      {orgId && (
+        <div
+          aria-label="Topology risk legend and filter"
+          className="rounded-xl bg-surface border border-border px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 surface-card"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[11px] uppercase tracking-wider text-ink-secondary">
+              Risk Overlay:
+            </span>
+            {TOPOLOGY_RISK_SEVERITIES.map((sev) => {
+              const active = riskSeverityFilter === sev;
+              const count = riskCountsBySeverity[sev];
+              return (
+                <button
+                  key={sev}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    syncUrlSearchParams(setSearchParams, {
+                      riskSeverity: active ? null : sev,
+                    })
+                  }
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md font-mono text-[10.5px] leading-4 transition-all cursor-pointer',
+                    SEVERITY_LEGEND_PILLS[sev],
+                    active && 'ring-2 ring-workspace/40',
+                  )}
+                >
+                  <span>{sev}</span>
+                  <span className="tabular-nums opacity-80">({count})</span>
+                </button>
+              );
+            })}
+            {riskSeverityFilter && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => syncUrlSearchParams(setSearchParams, { riskSeverity: null })}
+              >
+                Show All
+              </Button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            {riskOverlayState === 'loading' && (
+              <span className="font-mono text-[11px] text-ink-secondary">
+                Loading risk data...
+              </span>
+            )}
+            {riskOverlayState === 'unavailable' && (
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[11px] text-danger">
+                  Risk data unavailable
+                </span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void riskQuery.refetch()}
+                >
+                  Retry Risk
+                </Button>
+              </div>
+            )}
+            {riskOverlayState === 'ready' && (
+              riskQuery.data?.isPartial ? (
+                <Badge variant="warning" dot>
+                  Partial risk data ({riskQuery.data.loadedCount} of {riskQuery.data.totalCount} active findings)
+                </Badge>
+              ) : (
+                <span className="font-mono text-[11px] text-ink-secondary">
+                  Neutral nodes have 0 active findings
+                </span>
+              )
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Missing Target Resource Notice */}
+      {missingRequestedResource && (
+        <div
+          role="status"
+          className="rounded-xl bg-warning-bg border border-warning-border px-4 py-2.5 text-xs text-warning flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              Requested resource <span className="font-mono font-semibold">{urlResourceId}</span> is
+              not present in the current topology scope (check lifecycle status, connection, or
+              resource type filters).
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setDismissedMissingResourceId(urlResourceId);
+                syncUrlSearchParams(setSearchParams, { resourceId: null });
+              }}
+            >
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Truncation Warning */}
       {rawGraph?.truncated && (
@@ -630,6 +903,76 @@ function TopologyWorkspace() {
                 />
               )}
             </ReactFlow>
+
+            {/* Selected Node Risk Details */}
+            {selectedNodeData && selectedNodeRisk && (
+              <div
+                aria-label="Selected resource risk details"
+                className="absolute bottom-4 left-4 z-20 w-[340px] max-w-[calc(100%-2rem)] rounded-xl bg-surface border border-border float-card p-3.5 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-ink-secondary">
+                      Resource Risk Details
+                    </div>
+                    <div className="font-display text-xs font-semibold text-ink truncate">
+                      {selectedNodeData.label || selectedNodeData.externalResourceId}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Badge variant={findingSeverityBadgeVariant(selectedNodeRisk.highestSeverity)}>
+                      {selectedNodeRisk.highestSeverity}
+                    </Badge>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedNodeId(null)}
+                      className="text-xs text-ink-secondary hover:text-ink cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 max-h-44 overflow-y-auto custom-scroll pr-1">
+                  {selectedNodeRisk.findings.map((finding) => (
+                    <div
+                      key={finding.id}
+                      className="rounded-lg bg-canvas border border-hairline px-2.5 py-2 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <Badge variant={findingSeverityBadgeVariant(finding.severity)} dot>
+                          {finding.severity}
+                        </Badge>
+                        <Badge variant={finding.status === 'OPEN' ? 'warning' : 'accent'}>
+                          {finding.status}
+                        </Badge>
+                      </div>
+                      <div className="text-[11.5px] font-medium text-ink leading-snug">
+                        {finding.title}
+                      </div>
+                      <div className="text-[10.5px] text-ink-secondary line-clamp-2">
+                        {finding.description}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="pt-1 border-t border-border flex items-center justify-between">
+                  <span className="font-mono text-[10.5px] text-ink-secondary">
+                    {selectedNodeRisk.activeFindingCount} active{' '}
+                    {selectedNodeRisk.activeFindingCount === 1 ? 'finding' : 'findings'}
+                  </span>
+                  <Link
+                    to={`/app/insights?resourceId=${encodeURIComponent(selectedNodeData.id)}${
+                      connectionId ? `&cloudConnectionId=${encodeURIComponent(connectionId)}` : ''
+                    }`}
+                    className="font-mono text-[11px] font-medium text-accent hover:underline"
+                  >
+                    Inspect in Insights →
+                  </Link>
+                </div>
+              </div>
+            )}
 
             {/* Selected Edge Inspector Pill */}
             {selectedEdge && (

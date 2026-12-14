@@ -86,4 +86,16 @@ public interface CloudResourceRepository
             @Param("resourceId") UUID resourceId,
             @Param("organizationId") UUID organizationId
     );
+    @Query("""
+            SELECT r.lifecycleStatus, COUNT(r)
+            FROM CloudResource r
+            JOIN CloudConnection c ON r.cloudConnectionId = c.id
+            WHERE c.organizationId = :organizationId
+              AND (:cloudConnectionId IS NULL OR r.cloudConnectionId = :cloudConnectionId)
+            GROUP BY r.lifecycleStatus
+            """)
+    List<Object[]> countGroupedByLifecycleStatus(
+            @Param("organizationId") UUID organizationId,
+            @Param("cloudConnectionId") UUID cloudConnectionId
+    );
 }

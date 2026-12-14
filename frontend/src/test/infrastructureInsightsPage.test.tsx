@@ -4,6 +4,7 @@ import { InfrastructureInsightsPage } from '@/pages/InfrastructureInsightsPage';
 import { cloudConnectionService } from '@/services/cloudConnectionService';
 import { dashboardService } from '@/services/dashboardService';
 import { findingsService } from '@/services/findingsService';
+import { healthService } from '@/services/healthService';
 import { organizationService } from '@/services/organizationService';
 import { riskService } from '@/services/riskService';
 import { useAuthStore } from '@/stores/authStore';
@@ -137,6 +138,42 @@ describe('InfrastructureInsightsPage', () => {
       topRiskDrivers: [],
       connectionBreakdown: [],
     });
+
+    vi.spyOn(healthService, 'getHealthOverview').mockResolvedValue({
+      organizationId: 'org-1',
+      cloudConnectionId: null,
+      riskScore: 26,
+      riskLevel: 'MODERATE',
+      evaluatedAt: '2026-01-02T12:00:00Z',
+      activeResourcesCount: 18,
+      staleResourcesCount: 0,
+      deletedResourcesCount: 0,
+      activeFindingsCount: 4,
+      openFindingsCount: 9,
+      acknowledgedFindingsCount: 1,
+      resolvedFindingsCount: 1,
+      criticalFindingsCount: 0,
+      highFindingsCount: 1,
+      connectionCount: 1,
+      staleConnectionCount: 0,
+      syncStatus: 'SUCCESS',
+      lastSuccessfulSyncAt: '2026-01-02T11:30:00Z',
+      lastSyncAttemptAt: '2026-01-02T11:30:00Z',
+      inventoryStale: false,
+    });
+
+    vi.spyOn(healthService, 'getHealthTrends').mockResolvedValue({
+      organizationId: 'org-1',
+      cloudConnectionId: null,
+      range: '30d',
+      from: '2025-12-03T12:00:00Z',
+      to: '2026-01-02T12:00:00Z',
+      checkpointCount: 0,
+      dataSource: 'SUCCESSFUL_SYNC_SNAPSHOTS',
+      riskScoreAvailable: true,
+      scopeNote: null,
+      points: [],
+    });
   });
 
   it('renders summary cards, severity breakdown, findings list, and refreshes queries', async () => {
@@ -151,8 +188,9 @@ describe('InfrastructureInsightsPage', () => {
 
     expect(await screen.findByText('Total Findings')).toBeInTheDocument();
     expect(within(screen.getByText('Total Findings').parentElement!).getByText('5')).toBeInTheDocument();
-    expect(screen.getByText('Open Findings')).toBeInTheDocument();
-    expect(within(screen.getByText('Open Findings').parentElement!).getByText('3')).toBeInTheDocument();
+    const openLabels = screen.getAllByText('Open Findings');
+    expect(openLabels.length).toBeGreaterThanOrEqual(1);
+    expect(within(openLabels[openLabels.length - 1].parentElement!).getByText('3')).toBeInTheDocument();
     expect(screen.getByText('Acknowledged Findings')).toBeInTheDocument();
     expect(screen.getByText('Resolved Findings')).toBeInTheDocument();
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -12,10 +12,15 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { ResourceRiskIntelligence } from '@/components/ide/ResourceRiskIntelligence';
+import { InsightFindingDrawer } from '@/components/insights/InsightFindingDrawer';
 import { Badge, Skeleton, type BadgeVariant } from '@/components/ui';
+import { useOrganizationRole } from '@/hooks/useOrganizationRole';
+import { useResourceRiskFindings } from '@/hooks/useResourceRiskFindings';
 import type { NormalizedApiError } from '@/lib/apiClient';
 import { cloudConnectionService } from '@/services/cloudConnectionService';
+import { type CloudConnectionSummary } from '@/services/dashboardService';
 import { inventoryService } from '@/services/inventoryService';
 import { useToastStore } from '@/stores/toastStore';
 import { useUiStore } from '@/stores/uiStore';
@@ -110,10 +115,17 @@ export function ResourceInspectorPane({ organizationId }: { organizationId: stri
   const { selectedInspectorResourceId, setSelectedInspectorResourceId, setInspectorOpen } =
     useUiStore();
   const showToast = useToastStore((s) => s.showToast);
+  const navigate = useNavigate();
+  const { canManageCloud, isMemberOnly } = useOrganizationRole(organizationId);
 
   const [copiedId, setCopiedId] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
   const [jsonExpanded, setJsonExpanded] = useState(true);
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedFindingId(null);
+  }, [organizationId, selectedInspectorResourceId]);
 
   const {
     data: resource,
@@ -135,6 +147,19 @@ export function ResourceInspectorPane({ organizationId }: { organizationId: stri
   });
 
   const connId = resource?.cloudConnectionId ?? null;
+
+  const resourceRiskQuery = useResourceRiskFindings(
+    organizationId,
+    selectedInspectorResourceId,
+    connId,
+    Boolean(resource),
+  );
+
+  const connectionsById = useMemo(() => {
+    const map = new Map<string, CloudConnectionSummary>();
+    connections.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [connections]);
 
   const { data: connectionGraph, isLoading: graphLoading } = useQuery({
     queryKey: ['resource-connection-graph', organizationId, connId],
@@ -364,6 +389,22 @@ export function ResourceInspectorPane({ organizationId }: { organizationId: stri
               </div>
             </div>
 
+            {/* Resource Risk Intelligence */}
+            <ResourceRiskIntelligence
+              key={`${organizationId}-${resource.id}`}
+              resourceId={resource.id}
+              cloudConnectionId={resource.cloudConnectionId}
+              findings={resourceRiskQuery.data?.findings}
+              openTotalCount={resourceRiskQuery.data?.openTotalCount}
+              acknowledgedTotalCount={resourceRiskQuery.data?.acknowledgedTotalCount}
+              isPartial={resourceRiskQuery.data?.isPartial}
+              isLoading={resourceRiskQuery.isLoading}
+              isError={resourceRiskQuery.isError}
+              error={resourceRiskQuery.error}
+              onRetry={() => void resourceRiskQuery.refetch()}
+              onInspectFinding={(findingId) => setSelectedFindingId(findingId)}
+            />
+
             {/* AWS Properties */}
             <div className="space-y-1.5">
               <div className="font-mono text-[10px] uppercase tracking-wider text-ink-muted">
@@ -419,8 +460,11 @@ export function ResourceInspectorPane({ organizationId }: { organizationId: stri
                   <Network className="w-3 h-3" />
                   <span>Graph Relationships</span>
                 </span>
-                <Link to="/app/topology" className="font-mono text-[10px] text-workspace hover:underline">
-                  Topology &rarr;
+                <Link
+                  to={`/app/topology?resourceId=${encodeURIComponent(resource.id)}&cloudConnectionId=${encodeURIComponent(resource.cloudConnectionId)}`}
+                  className="font-mono text-[10px] text-workspace hover:underline"
+                >
+                  View in Topology &rarr;
                 </Link>
               </div>
               {graphLoading ? (
@@ -503,6 +547,22 @@ export function ResourceInspectorPane({ organizationId }: { organizationId: stri
           </>
         )}
       </div>
+
+      <InsightFindingDrawer
+        open={Boolean(selectedFindingId)}
+        organizationId={organizationId}
+        organizationName={null}
+        findingId={selectedFindingId}
+        connectionsById={connectionsById}
+        canManageFindings={canManageCloud}
+        isMemberOnly={isMemberOnly}
+        onClose={() => setSelectedFindingId(null)}
+        onViewResource={(resId, cId) => {
+          setSelectedInspectorResourceId(resId);
+          setSelectedFindingId(null);
+          navigate(`/app/resources?cloudConnectionId=${encodeURIComponent(cId)}`);
+        }}
+      />
     </div>
   );
 }

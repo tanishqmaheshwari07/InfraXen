@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Badge, type BadgeVariant } from '@/components/ui';
 import type { CloudResourceNodeData } from '@/components/topology/topologyLayout';
+import type { CloudFindingSeverity } from '@/types/findings';
 import { cn } from '@/lib/cn';
 
 interface TypeStyle {
@@ -89,20 +90,57 @@ function lifecycleBadgeVariant(status: string): BadgeVariant {
   }
 }
 
+const RISK_NODE_STYLES: Record<
+  CloudFindingSeverity,
+  { borderClass: string; pillClass: string; dotClass: string }
+> = {
+  CRITICAL: {
+    borderClass: 'border-l-4 border-l-danger',
+    pillClass: 'badge-crimson font-semibold',
+    dotClass: 'bg-danger',
+  },
+  HIGH: {
+    borderClass: 'border-l-4 border-l-orange-500',
+    pillClass: 'bg-orange-50 text-orange-700 border border-orange-200 font-semibold',
+    dotClass: 'bg-orange-600',
+  },
+  MEDIUM: {
+    borderClass: 'border-l-4 border-l-warning',
+    pillClass: 'badge-amber',
+    dotClass: 'bg-warning',
+  },
+  LOW: {
+    borderClass: 'border-l-4 border-l-slate-400',
+    pillClass: 'badge-neutral',
+    dotClass: 'bg-slate-500',
+  },
+  INFO: {
+    borderClass: 'border-l-4 border-l-accent',
+    pillClass: 'bg-accent-soft text-workspace border border-blue-200',
+    dotClass: 'bg-workspace',
+  },
+};
+
 export const CloudResourceNode = memo(function CloudResourceNode({
   data,
   selected,
 }: NodeProps<Node<CloudResourceNodeData>>) {
-  const { resource, isHighlighted, isDimmed } = data;
+  const { resource, isHighlighted, isDimmed, riskSummary, riskState } = data;
   const style = TYPE_STYLES[resource.resourceType] ?? {
     label: resource.resourceType,
     icon: Box,
     iconBoxClass: 'bg-slate-100 text-slate-700 border-slate-200',
   };
   const Icon = style.icon;
+  const riskStyle =
+    riskState === 'ready' && riskSummary
+      ? RISK_NODE_STYLES[riskSummary.highestSeverity]
+      : null;
 
   return (
     <div
+      data-risk-severity={riskSummary?.highestSeverity ?? 'NONE'}
+      data-risk-state={riskState ?? 'ready'}
       className={cn(
         'w-[240px] rounded-xl bg-surface border px-3.5 py-2.5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-workspace/40',
         selected
@@ -110,6 +148,7 @@ export const CloudResourceNode = memo(function CloudResourceNode({
           : isHighlighted
             ? 'border-workspace shadow-sm'
             : 'border-border hover:border-border-strong surface-card',
+        riskStyle?.borderClass,
         isDimmed && !selected && 'opacity-35',
       )}
     >
@@ -151,7 +190,25 @@ export const CloudResourceNode = memo(function CloudResourceNode({
         <span className="truncate" title={resource.externalResourceId}>
           {resource.externalResourceId}
         </span>
-        <span className="shrink-0 text-ink-muted">{resource.region}</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {riskStyle && riskSummary && (
+            <span
+              data-testid={`node-risk-badge-${resource.id}`}
+              className={cn(
+                'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] leading-3',
+                riskStyle.pillClass,
+              )}
+              title={`${riskSummary.activeFindingCount} active finding(s), highest severity: ${riskSummary.highestSeverity}`}
+            >
+              <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', riskStyle.dotClass)} />
+              <span>{riskSummary.highestSeverity}</span>
+              {riskSummary.activeFindingCount > 1 && (
+                <span>({riskSummary.activeFindingCount})</span>
+              )}
+            </span>
+          )}
+          <span className="text-ink-muted">{resource.region}</span>
+        </div>
       </div>
 
       <Handle

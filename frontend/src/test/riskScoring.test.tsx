@@ -10,6 +10,7 @@ import { InfrastructureInsightsPage } from '@/pages/InfrastructureInsightsPage';
 import { cloudConnectionService } from '@/services/cloudConnectionService';
 import { dashboardService } from '@/services/dashboardService';
 import { findingsService } from '@/services/findingsService';
+import { healthService } from '@/services/healthService';
 import { organizationService } from '@/services/organizationService';
 import { riskService } from '@/services/riskService';
 import { useAuthStore } from '@/stores/authStore';
@@ -369,6 +370,28 @@ describe('InfrastructureInsightsPage risk score integration', () => {
     vi.spyOn(findingsService, 'getFindingsSummary').mockResolvedValue(sampleSummary);
     vi.spyOn(findingsService, 'getFindings').mockResolvedValue(samplePage);
     vi.spyOn(findingsService, 'getFindingDetails').mockResolvedValue(sampleFinding);
+    vi.spyOn(healthService, 'getHealthOverview').mockResolvedValue({
+      organizationId: 'org-1',
+      cloudConnectionId: null,
+      riskScore: 38,
+      riskLevel: 'MODERATE',
+      evaluatedAt: '2026-01-02T12:00:00Z',
+      activeResourcesCount: 10,
+      staleResourcesCount: 0,
+      deletedResourcesCount: 0,
+      activeFindingsCount: 3,
+      openFindingsCount: 2,
+      acknowledgedFindingsCount: 1,
+      resolvedFindingsCount: 1,
+      criticalFindingsCount: 0,
+      highFindingsCount: 0,
+      connectionCount: 2,
+      staleConnectionCount: 0,
+      syncStatus: 'SUCCESS',
+      lastSuccessfulSyncAt: '2026-01-02T11:30:00Z',
+      lastSyncAttemptAt: '2026-01-02T11:30:00Z',
+      inventoryStale: false,
+    });
   });
 
   it('displays org-wide risk, filters by connection on summary click, and opens finding drawer from top risk driver', async () => {
@@ -420,7 +443,11 @@ describe('InfrastructureInsightsPage risk score integration', () => {
       expect(screen.getByTestId('risk-score-value')).toHaveTextContent('32');
     });
     expect(screen.queryByText('Risk by Cloud Connection')).not.toBeInTheDocument();
-    expect(screen.getByText('Connection: AWS Mumbai Lab')).toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText('Infrastructure Risk Overview')).getByText(
+        'Connection: AWS Mumbai Lab',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('prevents stale risk data when switching organizations and preserves MEMBER read-only behavior', async () => {

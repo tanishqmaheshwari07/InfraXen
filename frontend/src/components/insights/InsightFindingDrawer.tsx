@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { EvidenceViewer } from '@/components/insights/EvidenceViewer';
 import { Badge, Button, Modal, Skeleton, type BadgeVariant } from '@/components/ui';
 import { useDialogFocusTrap } from '@/hooks/useDialogFocusTrap';
@@ -407,16 +408,26 @@ export function InsightFindingDrawer({
                             {finding.resourceId}
                           </div>
                         </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() =>
-                            onViewResource(finding.resourceId!, finding.cloudConnectionId)
-                          }
-                          rightIcon={<ExternalLink className="w-3.5 h-3.5" />}
-                        >
-                          View Resource
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            to={`/app/topology?resourceId=${encodeURIComponent(finding.resourceId)}&cloudConnectionId=${encodeURIComponent(finding.cloudConnectionId)}`}
+                            onClick={onClose}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-border hover:bg-subtle text-xs font-medium text-ink transition-colors"
+                          >
+                            <span>View in Topology</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </Link>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              onViewResource(finding.resourceId!, finding.cloudConnectionId)
+                            }
+                            rightIcon={<ExternalLink className="w-3.5 h-3.5" />}
+                          >
+                            View Resource
+                          </Button>
+                        </div>
                       </div>
                     ) : (
                       <div className="rounded-xl bg-canvas border border-border p-3.5 text-xs text-ink-secondary">

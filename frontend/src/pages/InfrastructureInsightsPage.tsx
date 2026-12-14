@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { InsightFindingDrawer } from '@/components/insights/InsightFindingDrawer';
+import { InfrastructureHealthOverview } from '@/components/insights/InfrastructureHealthOverview';
+import { InfrastructureHealthTrends } from '@/components/insights/InfrastructureHealthTrends';
 import { InfrastructureRiskOverview } from '@/components/insights/InfrastructureRiskOverview';
 import {
   Badge,
@@ -27,6 +29,8 @@ import {
   type BadgeVariant,
 } from '@/components/ui';
 import { useFindings, useFindingsSummary } from '@/hooks/useFindings';
+import { useHealthOverview, useHealthTrends } from '@/hooks/useHealthOverview';
+import type { HealthTrendRange } from '@/types/health';
 import { useRiskScore } from '@/hooks/useRiskScore';
 import { useIsDesktopLg } from '@/hooks/useMediaQuery';
 import { useOrganizationRole } from '@/hooks/useOrganizationRole';
@@ -332,6 +336,7 @@ export function InfrastructureInsightsPage() {
     applySearchParams,
   ]);
 
+  const [trendRange, setTrendRange] = useState<HealthTrendRange>('30d');
   const prevOrgIdRef = useRef<string | null>(orgId);
   useEffect(() => {
     const prev = prevOrgIdRef.current;
@@ -340,6 +345,7 @@ export function InfrastructureInsightsPage() {
       setSelectedFindingId(null);
       setResourceIdInput('');
       setRuleIdInput('');
+      setTrendRange('30d');
       applySearchParams({
         page: null,
         size: null,
@@ -356,6 +362,19 @@ export function InfrastructureInsightsPage() {
   }, [orgId, applySearchParams]);
 
   const connectionsReadyForParam = !rawConnParam || (connsFetched && !connsLoading && !connsError);
+
+  const healthQuery = useHealthOverview(
+    orgId,
+    connectionFilter || null,
+    connectionsReadyForParam,
+  );
+
+  const healthTrendsQuery = useHealthTrends(
+    orgId,
+    connectionFilter || null,
+    trendRange,
+    connectionsReadyForParam,
+  );
 
   const summaryQuery = useFindingsSummary(
     orgId,
@@ -390,10 +409,17 @@ export function InfrastructureInsightsPage() {
   const pageData = findingsQuery.data;
   const findings = pageData?.content ?? [];
   const isWaitingForConnections = Boolean(orgId) && !connectionsReadyForParam && !connsError;
+  const isHealthLoading = healthQuery.isLoading || isWaitingForConnections;
+  const isHealthTrendsLoading = healthTrendsQuery.isLoading || isWaitingForConnections;
   const isRiskLoading = riskScoreQuery.isLoading || isWaitingForConnections;
   const isSummaryLoading = summaryQuery.isLoading || isWaitingForConnections;
   const isFindingsLoading = findingsQuery.isLoading || isWaitingForConnections;
-  const isRefreshing = riskScoreQuery.isFetching || summaryQuery.isFetching || findingsQuery.isFetching;
+  const isRefreshing =
+    healthQuery.isFetching ||
+    healthTrendsQuery.isFetching ||
+    riskScoreQuery.isFetching ||
+    summaryQuery.isFetching ||
+    findingsQuery.isFetching;
   const isPaginatingOrSorting = findingsQuery.isFetching && !isFindingsLoading;
 
   const trimmedResourceInput = resourceIdInput.trim();
@@ -418,6 +444,8 @@ export function InfrastructureInsightsPage() {
     activeFilterCount > 0 || Boolean(trimmedResourceInput) || Boolean(trimmedRuleInput);
 
   function handleRefreshAll() {
+    void healthQuery.refetch();
+    void healthTrendsQuery.refetch();
     void riskScoreQuery.refetch();
     void summaryQuery.refetch();
     void findingsQuery.refetch();
@@ -461,7 +489,9 @@ export function InfrastructureInsightsPage() {
   function handleViewResource(resourceId: string, cloudConnectionId: string) {
     selectResource(resourceId, isDesktopLg);
     setSelectedFindingId(null);
-    navigate(`/app/resources?cloudConnectionId=${encodeURIComponent(cloudConnectionId)}`);
+    navigate(
+      `/app/resources?cloudConnectionId=${encodeURIComponent(cloudConnectionId)}&resourceId=${encodeURIComponent(resourceId)}`,
+    );
   }
 
   function clearAllFilters() {
@@ -610,6 +640,40 @@ export function InfrastructureInsightsPage() {
               </span>
             </div>
           )}
+
+          {/* Infrastructure Health Overview */}
+          <InfrastructureHealthOverview
+            data={healthQuery.data}
+            isLoading={isHealthLoading}
+            isError={healthQuery.isError}
+            error={healthQuery.error}
+            isConnectionScoped={Boolean(connectionFilter)}
+            selectedConnectionName={
+              connectionFilter ? (connectionsById.get(connectionFilter)?.connectionName ?? null) : null
+            }
+            onRetry={() => void healthQuery.refetch()}
+            onFilterFindings={({ status, severity }) =>
+              handleFilterChange({
+                ...(status !== undefined ? { status } : {}),
+                ...(severity !== undefined ? { severity } : {}),
+              })
+            }
+          />
+
+          {/* Infrastructure Health Trends */}
+          <InfrastructureHealthTrends
+            data={healthTrendsQuery.data}
+            isLoading={isHealthTrendsLoading}
+            isError={healthTrendsQuery.isError}
+            error={healthTrendsQuery.error}
+            range={trendRange}
+            onRangeChange={setTrendRange}
+            onRetry={() => void healthTrendsQuery.refetch()}
+            isConnectionScoped={Boolean(connectionFilter)}
+            selectedConnectionName={
+              connectionFilter ? (connectionsById.get(connectionFilter)?.connectionName ?? null) : null
+            }
+          />
 
           {/* Infrastructure Risk Overview */}
           <InfrastructureRiskOverview

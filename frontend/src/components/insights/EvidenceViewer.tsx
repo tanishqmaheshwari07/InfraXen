@@ -1,8 +1,20 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 
+const MAX_COLLECTION_ITEMS = 50;
+const MAX_RAW_JSON_CHARS = 50_000;
+
 interface EvidenceViewerProps {
   evidence: unknown;
+}
+
+function safeJsonStringify(value: unknown, pretty = false): string {
+  try {
+    const serialized = JSON.stringify(value ?? {}, null, pretty ? 2 : undefined);
+    return serialized ?? 'null';
+  } catch {
+    return '[Unserializable evidence payload]';
+  }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -32,7 +44,7 @@ function EvidenceNode({
       <div className="flex items-start justify-between gap-3 py-1.5 text-xs border-b border-hairline last:border-b-0">
         <span className="font-mono text-[11px] text-ink-secondary shrink-0">{label}</span>
         <span className="font-mono text-[11px] text-ink break-all text-right">
-          {JSON.stringify(value)}
+          {safeJsonStringify(value)}
         </span>
       </div>
     );
@@ -40,6 +52,8 @@ function EvidenceNode({
 
   if (isPlainObject(value)) {
     const entries = Object.entries(value);
+    const visibleEntries = entries.slice(0, MAX_COLLECTION_ITEMS);
+    const omittedCount = entries.length - visibleEntries.length;
     return (
       <div className="py-1.5 border-b border-hairline last:border-b-0 space-y-1">
         <div className="font-mono text-[11px] font-semibold text-ink-secondary">{label}</div>
@@ -47,9 +61,15 @@ function EvidenceNode({
           <div className="pl-3 font-mono text-[11px] text-ink-muted">(empty object)</div>
         ) : (
           <div className="pl-3 border-l border-border space-y-0.5">
-            {entries.map(([k, v]) => (
+            {visibleEntries.map(([k, v]) => (
               <EvidenceNode key={k} label={k} value={v} depth={depth + 1} />
             ))}
+            {omittedCount > 0 && (
+              <div className="py-1 font-mono text-[10.5px] text-ink-muted">
+                ... {omittedCount} more field{omittedCount === 1 ? '' : 's'} omitted (see Raw
+                Evidence)
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -57,6 +77,8 @@ function EvidenceNode({
   }
 
   if (Array.isArray(value)) {
+    const visibleItems = value.slice(0, MAX_COLLECTION_ITEMS);
+    const omittedCount = value.length - visibleItems.length;
     return (
       <div className="py-1.5 border-b border-hairline last:border-b-0 space-y-1">
         <div className="flex items-center justify-between gap-2">
@@ -67,9 +89,14 @@ function EvidenceNode({
           <div className="pl-3 font-mono text-[11px] text-ink-muted">(empty list)</div>
         ) : (
           <div className="pl-3 border-l border-border space-y-0.5">
-            {value.map((item, idx) => (
+            {visibleItems.map((item, idx) => (
               <EvidenceNode key={idx} label={`[${idx}]`} value={item} depth={depth + 1} />
             ))}
+            {omittedCount > 0 && (
+              <div className="py-1 font-mono text-[10.5px] text-ink-muted">
+                ... {omittedCount} more item{omittedCount === 1 ? '' : 's'} omitted (see Raw Evidence)
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -97,11 +124,11 @@ export function EvidenceViewer({ evidence }: EvidenceViewerProps) {
   }, [evidence]);
 
   const rawJson = useMemo(() => {
-    try {
-      return JSON.stringify(evidence ?? {}, null, 2);
-    } catch {
-      return '{}';
+    const serialized = safeJsonStringify(evidence ?? {}, true);
+    if (serialized.length > MAX_RAW_JSON_CHARS) {
+      return `${serialized.slice(0, MAX_RAW_JSON_CHARS)}\n... [truncated at ${MAX_RAW_JSON_CHARS.toLocaleString()} characters]`;
     }
+    return serialized;
   }, [evidence]);
 
   if (!normalized || normalized.length === 0) {
@@ -112,6 +139,9 @@ export function EvidenceViewer({ evidence }: EvidenceViewerProps) {
     );
   }
 
+  const visibleTopLevel = normalized.slice(0, MAX_COLLECTION_ITEMS);
+  const omittedTopLevel = normalized.length - visibleTopLevel.length;
+
   return (
     <div className="space-y-2">
       <div
@@ -119,9 +149,15 @@ export function EvidenceViewer({ evidence }: EvidenceViewerProps) {
         aria-label="Structured finding evidence"
         className="rounded-lg bg-canvas border border-border px-3 py-1.5"
       >
-        {normalized.map(([key, val]) => (
+        {visibleTopLevel.map(([key, val]) => (
           <EvidenceNode key={key} label={key} value={val} />
         ))}
+        {omittedTopLevel > 0 && (
+          <div className="py-1.5 font-mono text-[10.5px] text-ink-muted">
+            ... {omittedTopLevel} more field{omittedTopLevel === 1 ? '' : 's'} omitted (see Raw
+            Evidence)
+          </div>
+        )}
       </div>
 
       <div>

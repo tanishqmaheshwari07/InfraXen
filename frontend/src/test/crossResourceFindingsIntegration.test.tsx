@@ -4,6 +4,7 @@ import { InfrastructureInsightsPage } from '@/pages/InfrastructureInsightsPage';
 import { cloudConnectionService } from '@/services/cloudConnectionService';
 import { dashboardService } from '@/services/dashboardService';
 import { findingsService } from '@/services/findingsService';
+import { healthService } from '@/services/healthService';
 import { organizationService } from '@/services/organizationService';
 import { riskService } from '@/services/riskService';
 import { useAuthStore } from '@/stores/authStore';
@@ -282,6 +283,28 @@ describe('Phase 3.2 Chunk 5 — Cross-resource finding types and regression inte
     ]);
 
     vi.spyOn(findingsService, 'getFindingsSummary').mockResolvedValue(sampleSummary);
+    vi.spyOn(healthService, 'getHealthOverview').mockResolvedValue({
+      organizationId: 'org-1',
+      cloudConnectionId: null,
+      riskScore: 72,
+      riskLevel: 'CRITICAL',
+      evaluatedAt: '2026-01-02T12:00:00Z',
+      activeResourcesCount: 20,
+      staleResourcesCount: 0,
+      deletedResourcesCount: 0,
+      activeFindingsCount: 5,
+      openFindingsCount: 5,
+      acknowledgedFindingsCount: 0,
+      resolvedFindingsCount: 0,
+      criticalFindingsCount: 1,
+      highFindingsCount: 1,
+      connectionCount: 1,
+      staleConnectionCount: 0,
+      syncStatus: 'SUCCESS',
+      lastSuccessfulSyncAt: '2026-01-02T11:30:00Z',
+      lastSyncAttemptAt: '2026-01-02T11:30:00Z',
+      inventoryStale: false,
+    });
   });
 
   it('exposes all backend finding categories and rule IDs without mismatch', () => {

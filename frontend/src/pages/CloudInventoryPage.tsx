@@ -49,6 +49,8 @@ import { useAuthStore } from '@/stores/authStore';
 import { usePreferencesStore } from '@/stores/preferencesStore';
 import { useUiStore } from '@/stores/uiStore';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const LIFECYCLE_OPTIONS: Array<'ALL' | LifecycleStatus> = ['ALL', 'ACTIVE', 'STALE', 'DELETED'];
 const PAGE_SIZE_OPTIONS = [10, 20, 50] as const;
 const DEFAULT_REGIONS = ['ap-south-1', 'us-east-1', 'us-west-2', 'eu-west-1', 'global'];
@@ -86,6 +88,11 @@ export function CloudInventoryPage() {
   const rawConnParam = searchParams.get('cloudConnectionId') ?? '';
   const rawTypeParam = searchParams.get('resourceType');
   const rawLifecycleParam = searchParams.get('lifecycleStatus');
+  const rawResourceIdParam = searchParams.get('resourceId');
+  const urlResourceId =
+    rawResourceIdParam && UUID_REGEX.test(rawResourceIdParam.trim())
+      ? rawResourceIdParam.trim()
+      : '';
 
   const resourceTypeFilter = parseAllowedStringParam(rawTypeParam, SUPPORTED_RESOURCE_TYPES);
   const lifecycleFilter = parseEnumParam(rawLifecycleParam, LIFECYCLE_OPTIONS, 'ALL');
@@ -98,6 +105,18 @@ export function CloudInventoryPage() {
   const [direction, setDirection] = useState<'asc' | 'desc'>('desc');
   const isDesktopLg = useIsDesktopLg();
   const { selectedInspectorResourceId, selectResource } = useUiStore();
+
+  useEffect(() => {
+    if (rawResourceIdParam && !urlResourceId) {
+      syncUrlSearchParams(setSearchParams, { resourceId: null });
+    }
+  }, [rawResourceIdParam, urlResourceId, setSearchParams]);
+
+  useEffect(() => {
+    if (urlResourceId && urlResourceId !== selectedInspectorResourceId) {
+      selectResource(urlResourceId, isDesktopLg);
+    }
+  }, [urlResourceId, selectedInspectorResourceId, selectResource, isDesktopLg]);
 
   function openResource(id: string) {
     selectResource(id, isDesktopLg);

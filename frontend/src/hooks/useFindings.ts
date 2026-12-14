@@ -1,5 +1,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { healthKeys } from '@/hooks/useHealthOverview';
+import { resourceRiskKeys } from '@/hooks/useResourceRiskFindings';
 import { riskScoreKeys } from '@/hooks/useRiskScore';
+import { topologyRiskKeys } from '@/hooks/useTopologyRiskFindings';
 import { findingsService } from '@/services/findingsService';
 import type {
   CloudFindingResponse,
@@ -99,6 +102,15 @@ export function useUpdateFindingStatus(organizationId: string | null) {
       });
       void queryClient.invalidateQueries({
         queryKey: riskScoreKeys.all(organizationId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: healthKeys.all(organizationId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: topologyRiskKeys.all(organizationId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: resourceRiskKeys.all(organizationId),
       });
     },
   });

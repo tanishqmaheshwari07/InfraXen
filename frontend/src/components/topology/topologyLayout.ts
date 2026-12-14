@@ -1,11 +1,17 @@
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
 import type { GraphNodeSummary } from '@/services/dashboardService';
 import type { GraphEdgeItem } from '@/services/inventoryService';
+import type {
+  NodeRiskSummary,
+  TopologyRiskOverlayState,
+} from '@/components/topology/topologyRisk';
 
 export interface CloudResourceNodeData extends Record<string, unknown> {
   resource: GraphNodeSummary;
   isHighlighted: boolean;
   isDimmed: boolean;
+  riskSummary?: NodeRiskSummary;
+  riskState?: TopologyRiskOverlayState;
 }
 
 export interface CloudRelationshipEdgeData extends Record<string, unknown> {

@@ -2,7 +2,9 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ResourceInspectorPane } from '@/components/ide/ResourceInspectorPane';
 import { cloudConnectionService } from '@/services/cloudConnectionService';
+import { findingsService } from '@/services/findingsService';
 import { inventoryService } from '@/services/inventoryService';
+import { organizationService } from '@/services/organizationService';
 import { useUiStore } from '@/stores/uiStore';
 import { renderWithProviders, seedAuthenticatedSession } from '@/test/testUtils';
 
@@ -57,6 +59,19 @@ describe('ResourceInspectorPane Raw Metadata (JSON)', () => {
       countsByLifecycleStatus: {},
       nodes: [],
       edges: [],
+    });
+
+    vi.spyOn(organizationService, 'listMembers').mockResolvedValue([]);
+    vi.spyOn(findingsService, 'getFindings').mockResolvedValue({
+      content: [],
+      page: 0,
+      size: 100,
+      totalElements: 0,
+      totalPages: 0,
+      first: true,
+      last: true,
+      hasNext: false,
+      hasPrevious: false,
     });
   });
 
