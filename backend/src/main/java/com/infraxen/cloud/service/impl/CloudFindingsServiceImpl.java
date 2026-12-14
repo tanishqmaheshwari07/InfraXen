@@ -3,17 +3,26 @@ package com.infraxen.cloud.service.impl;
 import com.infraxen.cloud.dto.CloudFindingResponse;
 import com.infraxen.cloud.dto.CloudFindingSummaryResponse;
 import com.infraxen.cloud.dto.PagedResponse;
+import com.infraxen.cloud.dto.RemediationImpactResponse;
+import com.infraxen.cloud.dto.RemediationPlanResponse;
+import com.infraxen.cloud.dto.RemediationRecommendationResponse;
 import com.infraxen.cloud.entity.CloudFinding;
 import com.infraxen.cloud.entity.CloudFindingSeverity;
 import com.infraxen.cloud.entity.CloudFindingStatus;
+import com.infraxen.cloud.entity.CloudResource;
+import com.infraxen.cloud.entity.CloudResourceRelationship;
+import com.infraxen.cloud.remediation.ChangeImpactAnalyzer;
+import com.infraxen.cloud.remediation.RemediationPlanBuilder;
+import com.infraxen.cloud.remediation.RemediationRecommendationCatalog;
 import com.infraxen.cloud.repository.CloudConnectionRepository;
 import com.infraxen.cloud.repository.CloudFindingRepository;
+import com.infraxen.cloud.repository.CloudResourceRelationshipRepository;
 import com.infraxen.cloud.repository.CloudResourceRepository;
 import com.infraxen.cloud.service.CloudFindingsService;
 import com.infraxen.common.exception.ResourceNotFoundException;
 import com.infraxen.organization.entity.OrganizationRole;
 import com.infraxen.organization.service.OrganizationAuthorizationService;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -32,7 +41,6 @@ import java.util.Set;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 public class CloudFindingsServiceImpl implements CloudFindingsService {
 
     private static final int MAX_PAGE_SIZE = 100;
@@ -50,7 +58,91 @@ public class CloudFindingsServiceImpl implements CloudFindingsService {
     private final CloudFindingRepository cloudFindingRepository;
     private final CloudConnectionRepository cloudConnectionRepository;
     private final CloudResourceRepository cloudResourceRepository;
+    private final CloudResourceRelationshipRepository cloudResourceRelationshipRepository;
     private final OrganizationAuthorizationService authorizationService;
+    private final RemediationRecommendationCatalog remediationRecommendationCatalog;
+    private final RemediationPlanBuilder remediationPlanBuilder;
+    private final ChangeImpactAnalyzer changeImpactAnalyzer;
+
+    public CloudFindingsServiceImpl(
+            CloudFindingRepository cloudFindingRepository,
+            CloudConnectionRepository cloudConnectionRepository,
+            CloudResourceRepository cloudResourceRepository,
+            OrganizationAuthorizationService authorizationService) {
+        this(
+                cloudFindingRepository,
+                cloudConnectionRepository,
+                cloudResourceRepository,
+                null,
+                authorizationService,
+                new RemediationRecommendationCatalog(),
+                new RemediationPlanBuilder(),
+                new ChangeImpactAnalyzer()
+        );
+    }
+
+    public CloudFindingsServiceImpl(
+            CloudFindingRepository cloudFindingRepository,
+            CloudConnectionRepository cloudConnectionRepository,
+            CloudResourceRepository cloudResourceRepository,
+            OrganizationAuthorizationService authorizationService,
+            RemediationRecommendationCatalog remediationRecommendationCatalog) {
+        this(
+                cloudFindingRepository,
+                cloudConnectionRepository,
+                cloudResourceRepository,
+                null,
+                authorizationService,
+                remediationRecommendationCatalog,
+                new RemediationPlanBuilder(),
+                new ChangeImpactAnalyzer()
+        );
+    }
+
+    public CloudFindingsServiceImpl(
+            CloudFindingRepository cloudFindingRepository,
+            CloudConnectionRepository cloudConnectionRepository,
+            CloudResourceRepository cloudResourceRepository,
+            OrganizationAuthorizationService authorizationService,
+            RemediationRecommendationCatalog remediationRecommendationCatalog,
+            RemediationPlanBuilder remediationPlanBuilder) {
+        this(
+                cloudFindingRepository,
+                cloudConnectionRepository,
+                cloudResourceRepository,
+                null,
+                authorizationService,
+                remediationRecommendationCatalog,
+                remediationPlanBuilder,
+                new ChangeImpactAnalyzer()
+        );
+    }
+
+    @Autowired
+    public CloudFindingsServiceImpl(
+            CloudFindingRepository cloudFindingRepository,
+            CloudConnectionRepository cloudConnectionRepository,
+            CloudResourceRepository cloudResourceRepository,
+            CloudResourceRelationshipRepository cloudResourceRelationshipRepository,
+            OrganizationAuthorizationService authorizationService,
+            RemediationRecommendationCatalog remediationRecommendationCatalog,
+            RemediationPlanBuilder remediationPlanBuilder,
+            ChangeImpactAnalyzer changeImpactAnalyzer) {
+        this.cloudFindingRepository = cloudFindingRepository;
+        this.cloudConnectionRepository = cloudConnectionRepository;
+        this.cloudResourceRepository = cloudResourceRepository;
+        this.cloudResourceRelationshipRepository = cloudResourceRelationshipRepository;
+        this.authorizationService = authorizationService;
+        this.remediationRecommendationCatalog = remediationRecommendationCatalog != null
+                ? remediationRecommendationCatalog
+                : new RemediationRecommendationCatalog();
+        this.remediationPlanBuilder = remediationPlanBuilder != null
+                ? remediationPlanBuilder
+                : new RemediationPlanBuilder();
+        this.changeImpactAnalyzer = changeImpactAnalyzer != null
+                ? changeImpactAnalyzer
+                : new ChangeImpactAnalyzer();
+    }
 
     @Override
     @Transactional(readOnly = true)
@@ -119,6 +211,86 @@ public class CloudFindingsServiceImpl implements CloudFindingsService {
                 .orElseThrow(() -> new ResourceNotFoundException("Cloud finding not found"));
 
         return CloudFindingResponse.fromEntity(finding);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public RemediationRecommendationResponse getFindingRemediation(
+            UUID userId,
+            UUID organizationId,
+            UUID findingId) {
+
+        authorizationService.requireMembership(userId, organizationId);
+
+        CloudFinding finding = cloudFindingRepository
+                .findByIdAndOrganizationId(findingId, organizationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cloud finding not found"));
+
+        return remediationRecommendationCatalog.recommend(finding);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public RemediationPlanResponse getFindingRemediationPlan(
+            UUID userId,
+            UUID organizationId,
+            UUID findingId) {
+
+        authorizationService.requireMembership(userId, organizationId);
+
+        CloudFinding finding = cloudFindingRepository
+                .findByIdAndOrganizationId(findingId, organizationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cloud finding not found"));
+
+        RemediationRecommendationResponse recommendation =
+                remediationRecommendationCatalog.recommend(finding);
+        return remediationPlanBuilder.buildPlan(finding, recommendation);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public RemediationImpactResponse getFindingRemediationImpact(
+            UUID userId,
+            UUID organizationId,
+            UUID findingId,
+            int maxDepth) {
+
+        authorizationService.requireMembership(userId, organizationId);
+
+        CloudFinding finding = cloudFindingRepository
+                .findByIdAndOrganizationId(findingId, organizationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cloud finding not found"));
+
+        CloudResource targetResource = null;
+        List<CloudResource> connectionResources = List.of();
+        List<CloudResourceRelationship> connectionRelationships = List.of();
+
+        if (finding.getResourceId() != null) {
+            targetResource = cloudResourceRepository
+                    .findByIdAndOrganizationId(finding.getResourceId(), organizationId)
+                    .orElse(null);
+
+            if (targetResource != null) {
+                connectionResources = cloudResourceRepository
+                        .findAllByCloudConnectionId(finding.getCloudConnectionId());
+                if (cloudResourceRelationshipRepository != null) {
+                    connectionRelationships = cloudResourceRelationshipRepository
+                            .findAllByOrganizationIdAndCloudConnectionId(
+                                    organizationId,
+                                    finding.getCloudConnectionId()
+                            );
+                }
+            }
+        }
+
+        return changeImpactAnalyzer.analyze(
+                finding,
+                targetResource,
+                connectionResources,
+                connectionRelationships,
+                maxDepth,
+                OffsetDateTime.now()
+        );
     }
 
     @Override

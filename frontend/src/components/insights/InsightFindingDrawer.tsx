@@ -8,10 +8,12 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Wrench,
   X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { EvidenceViewer } from '@/components/insights/EvidenceViewer';
+import { RemediationWorkspace } from '@/components/insights/RemediationWorkspace';
 import { Badge, Button, Modal, Skeleton, type BadgeVariant } from '@/components/ui';
 import { useDialogFocusTrap } from '@/hooks/useDialogFocusTrap';
 import { useFindingDetails, useUpdateFindingStatus } from '@/hooks/useFindings';
@@ -107,6 +109,7 @@ export function InsightFindingDrawer({
   onClose,
   onViewResource,
 }: InsightFindingDrawerProps) {
+  const [activeTab, setActiveTab] = useState<'overview' | 'remediation'>('overview');
   const [confirmResolveOpen, setConfirmResolveOpen] = useState(false);
   const [pendingStatus, setPendingStatus] = useState<CloudFindingStatus | null>(null);
   const [statusFeedback, setStatusFeedback] = useState<{
@@ -124,6 +127,7 @@ export function InsightFindingDrawer({
   const { reset: resetStatusMutation } = statusMutation;
 
   useEffect(() => {
+    setActiveTab('overview');
     setConfirmResolveOpen(false);
     setPendingStatus(null);
     setStatusFeedback(null);
@@ -262,6 +266,52 @@ export function InsightFindingDrawer({
                   </div>
                 ) : finding ? (
                   <>
+                    {/* Drawer View Tabs */}
+                    <div
+                      role="tablist"
+                      aria-label="Finding detail views"
+                      className="flex items-center gap-1 rounded-xl bg-canvas border border-border p-1"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'overview'}
+                        onClick={() => setActiveTab('overview')}
+                        className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                          activeTab === 'overview'
+                            ? 'bg-surface text-ink shadow-xs border border-border/80'
+                            : 'text-ink-secondary hover:text-ink'
+                        }`}
+                      >
+                        Overview &amp; Evidence
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'remediation'}
+                        onClick={() => setActiveTab('remediation')}
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                          activeTab === 'remediation'
+                            ? 'bg-surface text-ink shadow-xs border border-border/80'
+                            : 'text-ink-secondary hover:text-ink'
+                        }`}
+                      >
+                        <Wrench className="w-3.5 h-3.5" />
+                        Remediation Workspace
+                      </button>
+                    </div>
+
+                    {activeTab === 'remediation' ? (
+                      <RemediationWorkspace
+                        organizationId={organizationId}
+                        finding={finding}
+                        connection={connection}
+                        enabled={open && activeTab === 'remediation'}
+                        onViewResource={onViewResource}
+                        onCloseDrawer={onClose}
+                      />
+                    ) : (
+                      <>
                     {/* Role-Aware Status Actions */}
                     <div className="rounded-xl bg-canvas border border-border p-3.5 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -269,6 +319,14 @@ export function InsightFindingDrawer({
                           Status Actions
                         </span>
                         <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setActiveTab('remediation')}
+                            leftIcon={<Wrench className="w-3.5 h-3.5" />}
+                          >
+                            Open Remediation Workspace
+                          </Button>
                           {finding.status === 'OPEN' && (
                             <>
                               <Button
@@ -504,6 +562,8 @@ export function InsightFindingDrawer({
                         )}
                       </div>
                     </div>
+                      </>
+                    )}
                   </>
                 ) : null}
               </div>

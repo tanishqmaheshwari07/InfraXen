@@ -3,6 +3,13 @@ package com.infraxen.cloud.service.impl;
 import com.infraxen.cloud.dto.CloudFindingResponse;
 import com.infraxen.cloud.dto.CloudFindingSummaryResponse;
 import com.infraxen.cloud.dto.PagedResponse;
+import com.infraxen.cloud.dto.RemediationImpactResponse;
+import com.infraxen.cloud.dto.RemediationPlanResponse;
+import com.infraxen.cloud.dto.RemediationRecommendationResponse;
+import com.infraxen.cloud.remediation.AnalysisCompleteness;
+import com.infraxen.cloud.remediation.ImpactLevel;
+import com.infraxen.cloud.remediation.RemediationPriority;
+import com.infraxen.cloud.remediation.RemediationSafetyLevel;
 import com.infraxen.cloud.entity.CloudConnection;
 import com.infraxen.cloud.entity.CloudFinding;
 import com.infraxen.cloud.entity.CloudFindingSeverity;
@@ -132,9 +139,23 @@ class CloudFindingsServiceImplTest {
                             CloudResource r = new CloudResource();
                             r.setId(resourceId);
                             r.setCloudConnectionId(connectionId);
+                            r.setResourceType("EBS_VOLUME");
+                            r.setLifecycleStatus("ACTIVE");
                             return Optional.of(r);
                         }
                         return Optional.empty();
+                    }
+                    if ("findAllByCloudConnectionId".equals(method.getName())) {
+                        UUID cId = (UUID) args[0];
+                        if (connectionId.equals(cId)) {
+                            CloudResource r = new CloudResource();
+                            r.setId(resourceId);
+                            r.setCloudConnectionId(connectionId);
+                            r.setResourceType("EBS_VOLUME");
+                            r.setLifecycleStatus("ACTIVE");
+                            return List.of(r);
+                        }
+                        return List.of();
                     }
                     throw new UnsupportedOperationException(method.getName());
                 }
@@ -229,5 +250,81 @@ class CloudFindingsServiceImplTest {
         assertEquals(2L, summary.countsBySeverity().get("MEDIUM"));
         assertEquals(1L, summary.countsBySeverity().get("INFO"));
         assertEquals(0L, summary.countsBySeverity().get("CRITICAL"));
+    }
+
+    @Test
+    void getFindingRemediation_enforcesMembershipCrossTenantNotFoundAndIsReadOnly() {
+        currentRole = OrganizationRole.MEMBER;
+        RemediationRecommendationResponse remediation =
+                service.getFindingRemediation(userId, orgId, findingId);
+
+        assertEquals(findingId, remediation.findingId());
+        assertEquals("EBS_POTENTIALLY_UNATTACHED", remediation.ruleId());
+        assertEquals(RemediationPriority.MEDIUM, remediation.priority());
+        assertEquals(RemediationSafetyLevel.HIGH_IMPACT, remediation.safetyLevel());
+        assertEquals(false, remediation.executionSupported());
+        assertEquals(CloudFindingStatus.OPEN, storedFinding.getStatus());
+
+        // Cross-tenant or missing finding returns 404 ResourceNotFoundException
+        UUID otherOrgId = UUID.randomUUID();
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> service.getFindingRemediation(userId, otherOrgId, findingId)
+        );
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> service.getFindingRemediation(userId, orgId, UUID.randomUUID())
+        );
+    }
+
+    @Test
+    void getFindingRemediationPlan_enforcesMembershipCrossTenantNotFoundAndIsReadOnly() {
+        currentRole = OrganizationRole.MEMBER;
+        RemediationPlanResponse plan =
+                service.getFindingRemediationPlan(userId, orgId, findingId);
+
+        assertNotNull(plan.planId());
+        assertEquals(findingId, plan.findingId());
+        assertEquals("EBS_POTENTIALLY_UNATTACHED", plan.ruleId());
+        assertEquals(RemediationPriority.MEDIUM, plan.priority());
+        assertEquals(RemediationSafetyLevel.HIGH_IMPACT, plan.safetyLevel());
+        assertEquals(false, plan.executionSupported());
+        assertEquals(CloudFindingStatus.OPEN, storedFinding.getStatus());
+        assertEquals(4, plan.steps().size());
+
+        UUID otherOrgId = UUID.randomUUID();
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> service.getFindingRemediationPlan(userId, otherOrgId, findingId)
+        );
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> service.getFindingRemediationPlan(userId, orgId, UUID.randomUUID())
+        );
+    }
+
+    @Test
+    void getFindingRemediationImpact_enforcesMembershipCrossTenantNotFoundAndIsReadOnly() {
+        currentRole = OrganizationRole.MEMBER;
+        RemediationImpactResponse impact =
+                service.getFindingRemediationImpact(userId, orgId, findingId, 2);
+
+        assertEquals(findingId, impact.findingId());
+        assertEquals("EBS_POTENTIALLY_UNATTACHED", impact.ruleId());
+        assertEquals(resourceId, impact.targetResourceId());
+        assertEquals(ImpactLevel.LOW, impact.impactScope());
+        assertEquals(AnalysisCompleteness.COMPLETE, impact.completeness());
+        assertEquals(false, impact.executionSupported());
+        assertEquals(CloudFindingStatus.OPEN, storedFinding.getStatus());
+
+        UUID otherOrgId = UUID.randomUUID();
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> service.getFindingRemediationImpact(userId, otherOrgId, findingId, 2)
+        );
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> service.getFindingRemediationImpact(userId, orgId, UUID.randomUUID(), 2)
+        );
     }
 }

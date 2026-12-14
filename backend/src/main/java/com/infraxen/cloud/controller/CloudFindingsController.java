@@ -3,6 +3,9 @@ package com.infraxen.cloud.controller;
 import com.infraxen.cloud.dto.CloudFindingResponse;
 import com.infraxen.cloud.dto.CloudFindingSummaryResponse;
 import com.infraxen.cloud.dto.PagedResponse;
+import com.infraxen.cloud.dto.RemediationImpactResponse;
+import com.infraxen.cloud.dto.RemediationPlanResponse;
+import com.infraxen.cloud.dto.RemediationRecommendationResponse;
 import com.infraxen.cloud.dto.UpdateCloudFindingStatusRequest;
 import com.infraxen.cloud.service.CloudFindingsService;
 import com.infraxen.user.entity.User;
@@ -82,6 +85,47 @@ public class CloudFindingsController {
                 requireUserId(authenticatedUser),
                 organizationId,
                 findingId
+        );
+    }
+
+    @GetMapping("/{findingId}/remediation")
+    public RemediationRecommendationResponse getFindingRemediation(
+            @AuthenticationPrincipal User authenticatedUser,
+            @PathVariable UUID organizationId,
+            @PathVariable UUID findingId) {
+
+        return cloudFindingsService.getFindingRemediation(
+                requireUserId(authenticatedUser),
+                organizationId,
+                findingId
+        );
+    }
+
+    @GetMapping("/{findingId}/remediation-plan")
+    public RemediationPlanResponse getFindingRemediationPlan(
+            @AuthenticationPrincipal User authenticatedUser,
+            @PathVariable UUID organizationId,
+            @PathVariable UUID findingId) {
+
+        return cloudFindingsService.getFindingRemediationPlan(
+                requireUserId(authenticatedUser),
+                organizationId,
+                findingId
+        );
+    }
+
+    @GetMapping("/{findingId}/remediation-impact")
+    public RemediationImpactResponse getFindingRemediationImpact(
+            @AuthenticationPrincipal User authenticatedUser,
+            @PathVariable UUID organizationId,
+            @PathVariable UUID findingId,
+            @RequestParam(defaultValue = "2") int maxDepth) {
+
+        return cloudFindingsService.getFindingRemediationImpact(
+                requireUserId(authenticatedUser),
+                organizationId,
+                findingId,
+                maxDepth
         );
     }
 
