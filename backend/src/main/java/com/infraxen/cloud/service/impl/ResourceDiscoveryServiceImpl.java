@@ -1,5 +1,7 @@
 package com.infraxen.cloud.service.impl;
 
+import com.infraxen.cloud.config.DiscoveryBootstrapStsClientFactory;
+import com.infraxen.cloud.config.DiscoveryBootstrapStsClientFactory.DiscoveryCredentialException;
 import com.infraxen.cloud.entity.CloudConnection;
 import com.infraxen.cloud.entity.CloudResource;
 import com.infraxen.cloud.findings.CloudFindingsSyncService;
@@ -18,17 +20,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
-import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
-import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
 import software.amazon.awssdk.services.sts.model.StsException;
-
-import java.time.Duration;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,6 +46,7 @@ public class ResourceDiscoveryServiceImpl
     private final AwsEc2DiscoveryAdapter awsEc2DiscoveryAdapter;
     private final AwsS3DiscoveryAdapter awsS3DiscoveryAdapter;
     private final CloudFindingsSyncService cloudFindingsSyncService;
+    private final DiscoveryBootstrapStsClientFactory discoveryStsClientFactory;
 
     @Override
     public List<CloudResource> discoverResources(
@@ -217,17 +216,8 @@ public class ResourceDiscoveryServiceImpl
     }
 
     protected AwsSessionCredentials assumeCustomerRole(CloudConnection connection) {
-        ClientOverrideConfiguration timeoutConfig = ClientOverrideConfiguration.builder()
-                .apiCallTimeout(Duration.ofSeconds(30))
-                .apiCallAttemptTimeout(Duration.ofSeconds(10))
-                .build();
-
-        var stsBuilder = StsClient.builder()
-                .region(Region.of(connection.getRegion()))
-                .credentialsProvider(DefaultCredentialsProvider.create());
-        stsBuilder.overrideConfiguration(timeoutConfig);
-
-        try (StsClient stsClient = stsBuilder.build()) {
+        try (StsClient stsClient = discoveryStsClientFactory.createDiscoveryStsClient(
+                Region.of(connection.getRegion()))) {
 
             AssumeRoleRequest request = AssumeRoleRequest.builder()
                     .roleArn(connection.getRoleArn())
@@ -268,6 +258,9 @@ public class ResourceDiscoveryServiceImpl
         Throwable effective = exception;
         if (effective instanceof IllegalStateException && effective.getCause() instanceof SdkException cause) {
             effective = cause;
+        }
+        if (effective instanceof DiscoveryCredentialException dce) {
+            return "AWS discovery credentials error (" + dce.getErrorCode() + ")";
         }
         if (effective instanceof StsException stsEx) {
             String code = stsEx.awsErrorDetails() != null

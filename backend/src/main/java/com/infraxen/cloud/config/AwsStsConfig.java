@@ -1,19 +1,17 @@
-
 package com.infraxen.cloud.config;
 
-import org.springframework.context.annotation.Bean;
+import com.infraxen.cloud.actions.AwsActionExecutionProperties;
+import com.infraxen.cloud.actions.ExecutionBootstrapStsClientFactory;
 import org.springframework.context.annotation.Configuration;
 
-import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
-import software.amazon.awssdk.services.sts.StsClient;
-
+/**
+ * Configuration marker for AWS STS execution setup.
+ * <p>
+ * Intentionally does NOT expose a {@code DefaultCredentialsProvider}-backed {@code StsClient} bean.
+ * Controlled execution must use {@link ExecutionBootstrapStsClientFactory} with explicit
+ * {@link AwsActionExecutionProperties} bootstrap credentials so ambient profiles/EC2 metadata
+ * credentials can never be used implicitly.
+ */
 @Configuration
 public class AwsStsConfig {
-
-    @Bean
-    public StsClient stsClient() {
-        return StsClient.builder()
-                .credentialsProvider(DefaultCredentialsProvider.create())
-                .build();
-    }
 }

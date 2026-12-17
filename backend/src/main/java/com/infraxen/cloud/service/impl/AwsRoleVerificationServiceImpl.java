@@ -1,14 +1,16 @@
 package com.infraxen.cloud.service.impl;
 
+import com.infraxen.cloud.config.DiscoveryBootstrapStsClientFactory;
+import com.infraxen.cloud.config.DiscoveryBootstrapStsClientFactory.DiscoveryCredentialException;
 import com.infraxen.cloud.entity.CloudConnection;
 import com.infraxen.cloud.service.AwsRoleVerificationService;
+import lombok.RequiredArgsConstructor;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
-import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
@@ -22,11 +24,14 @@ import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
 import java.time.Duration;
 
 @Service
+@RequiredArgsConstructor
 public class AwsRoleVerificationServiceImpl
         implements AwsRoleVerificationService {
 
     private static final Logger logger =
             LoggerFactory.getLogger(AwsRoleVerificationServiceImpl.class);
+
+    private final DiscoveryBootstrapStsClientFactory discoveryStsClientFactory;
 
     @Override
     public String verifyRoleAndGetAccountId(CloudConnection connection) {
@@ -37,12 +42,7 @@ public class AwsRoleVerificationServiceImpl
                 .apiCallAttemptTimeout(Duration.ofSeconds(10))
                 .build();
 
-        var baseBuilder = StsClient.builder()
-                .region(region)
-                .credentialsProvider(DefaultCredentialsProvider.create());
-        baseBuilder.overrideConfiguration(timeoutConfig);
-
-        try (StsClient stsClient = baseBuilder.build()) {
+        try (StsClient stsClient = discoveryStsClientFactory.createDiscoveryStsClient(region)) {
 
             AssumeRoleRequest assumeRoleRequest = AssumeRoleRequest.builder()
                     .roleArn(connection.getRoleArn())
@@ -86,6 +86,16 @@ public class AwsRoleVerificationServiceImpl
                 return accountId;
             }
 
+        } catch (DiscoveryCredentialException exception) {
+            logger.error(
+                    "AWS discovery credential error for cloud connection {}. Error code: {}",
+                    connection.getId(),
+                    exception.getErrorCode()
+            );
+            throw new IllegalStateException(
+                    "AWS role verification failed",
+                    exception
+            );
         } catch (SdkException exception) {
 
             String errorCode = (exception instanceof AwsServiceException awsEx && awsEx.awsErrorDetails() != null)

@@ -1,5 +1,7 @@
 package com.infraxen.cloud.service.impl;
 
+import com.infraxen.cloud.config.DiscoveryBootstrapStsClientFactory;
+import com.infraxen.cloud.config.DiscoveryBootstrapStsClientFactory.DiscoveryCredentialException;
 import com.infraxen.cloud.entity.CloudConnection;
 import com.infraxen.cloud.entity.CloudResource;
 import com.infraxen.cloud.service.impl.CloudSyncPersistenceService.SyncStartResult;
@@ -9,16 +11,16 @@ import com.infraxen.organization.service.OrganizationAuthorizationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sts.StsClient;
-import software.amazon.awssdk.services.sts.StsClientBuilder;
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
 import software.amazon.awssdk.services.sts.model.Credentials;
@@ -49,6 +51,9 @@ class ResourceDiscoveryServiceImplTest {
 
     @Mock
     private AwsS3DiscoveryAdapter awsS3DiscoveryAdapter;
+
+    @Mock
+    private DiscoveryBootstrapStsClientFactory discoveryStsClientFactory;
 
     @InjectMocks
     private ResourceDiscoveryServiceImpl discoveryService;
@@ -107,16 +112,20 @@ class ResourceDiscoveryServiceImplTest {
                 eq(connectionId), eq(orgId), eq(syncRunId), argThat(list -> list.size() == 10)))
                 .thenReturn(List.of(ec2, vpc, ebs, subnet, sg, eni, rt, igw, nat, s3));
 
-        try (MockedStatic<StsClient> stsMock = mockStsSuccess()) {
-            List<CloudResource> results =
-                    discoveryService.discoverResources(userId, orgId, connectionId);
+        StsClient stsClient = mockStsSuccess();
+        List<CloudResource> results =
+                discoveryService.discoverResources(userId, orgId, connectionId);
 
-            assertEquals(10, results.size());
-            verify(cloudSyncPersistenceService).claimQueuedOrStartSync(null, connectionId, orgId, userId);
-            verify(cloudSyncPersistenceService).saveDiscoveredResourcesAndMarkSuccess(
-                    eq(connectionId), eq(orgId), eq(syncRunId), any());
-            verify(cloudSyncPersistenceService, never()).markSyncFailed(any(), any(), any(), any());
-        }
+        assertEquals(10, results.size());
+        verify(discoveryStsClientFactory).createDiscoveryStsClient(Region.AP_SOUTH_1);
+        ArgumentCaptor<AssumeRoleRequest> reqCaptor = ArgumentCaptor.forClass(AssumeRoleRequest.class);
+        verify(stsClient).assumeRole(reqCaptor.capture());
+        assertEquals("arn:aws:iam::123456789012:role/InfraXenReadOnly", reqCaptor.getValue().roleArn());
+        assertEquals("ext-id-secret", reqCaptor.getValue().externalId());
+        verify(cloudSyncPersistenceService).claimQueuedOrStartSync(null, connectionId, orgId, userId);
+        verify(cloudSyncPersistenceService).saveDiscoveredResourcesAndMarkSuccess(
+                eq(connectionId), eq(orgId), eq(syncRunId), any());
+        verify(cloudSyncPersistenceService, never()).markSyncFailed(any(), any(), any(), any());
     }
 
     @Test
@@ -145,17 +154,16 @@ class ResourceDiscoveryServiceImplTest {
         when(awsEc2DiscoveryAdapter.discoverInstances(eq(activeConnection), any()))
                 .thenThrow(new IllegalStateException("Transient AWS timeout"));
 
-        try (MockedStatic<StsClient> stsMock = mockStsSuccess()) {
-            ResponseStatusException ex = assertThrows(
-                    ResponseStatusException.class,
-                    () -> discoveryService.discoverResourcesForJob(syncRunId, userId, orgId, connectionId)
-            );
+        mockStsSuccess();
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> discoveryService.discoverResourcesForJob(syncRunId, userId, orgId, connectionId)
+        );
 
-            assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
-            verify(cloudSyncPersistenceService, never()).markSyncFailed(any(), any(), any(), any());
-            verify(cloudSyncPersistenceService, never())
-                    .saveDiscoveredResourcesAndMarkSuccess(any(), any(), any(), any());
-        }
+        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
+        verify(cloudSyncPersistenceService, never()).markSyncFailed(any(), any(), any(), any());
+        verify(cloudSyncPersistenceService, never())
+                .saveDiscoveredResourcesAndMarkSuccess(any(), any(), any(), any());
     }
 
     @Test
@@ -168,16 +176,15 @@ class ResourceDiscoveryServiceImplTest {
         when(awsEc2DiscoveryAdapter.discoverInstances(eq(activeConnection), any()))
                 .thenThrow(new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid AWS configuration"));
 
-        try (MockedStatic<StsClient> stsMock = mockStsSuccess()) {
-            ResponseStatusException ex = assertThrows(
-                    ResponseStatusException.class,
-                    () -> discoveryService.discoverResourcesForJob(syncRunId, userId, orgId, connectionId)
-            );
+        mockStsSuccess();
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> discoveryService.discoverResourcesForJob(syncRunId, userId, orgId, connectionId)
+        );
 
-            assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
-            verify(cloudSyncPersistenceService).markSyncFailed(
-                    connectionId, orgId, syncRunId, "Invalid AWS configuration");
-        }
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        verify(cloudSyncPersistenceService).markSyncFailed(
+                connectionId, orgId, syncRunId, "Invalid AWS configuration");
     }
 
     @Test
@@ -188,31 +195,49 @@ class ResourceDiscoveryServiceImplTest {
                 .thenReturn(new SyncStartResult(activeConnection, syncRunId));
 
         StsClient stsClient = mock(StsClient.class);
-        StsClientBuilder builder = mock(StsClientBuilder.class);
-        try (MockedStatic<StsClient> stsStatic = mockStatic(StsClient.class)) {
-            stsStatic.when(StsClient::builder).thenReturn(builder);
-            when(builder.region(any())).thenReturn(builder);
-            when(builder.credentialsProvider(any())).thenReturn(builder);
-            when(builder.build()).thenReturn(stsClient);
-            when(stsClient.assumeRole(any(AssumeRoleRequest.class)))
-                    .thenThrow(StsException.builder()
-                            .message("User: arn:aws:iam::123456789012:user/secret is not authorized")
-                            .awsErrorDetails(AwsErrorDetails.builder().errorCode("AccessDenied").build())
-                            .build());
+        when(discoveryStsClientFactory.createDiscoveryStsClient(Region.AP_SOUTH_1)).thenReturn(stsClient);
+        when(stsClient.assumeRole(any(AssumeRoleRequest.class)))
+                .thenThrow(StsException.builder()
+                        .message("User: arn:aws:iam::123456789012:user/secret is not authorized")
+                        .awsErrorDetails(AwsErrorDetails.builder().errorCode("AccessDenied").build())
+                        .build());
 
-            ResponseStatusException ex = assertThrows(
-                    ResponseStatusException.class,
-                    () -> discoveryService.discoverResources(userId, orgId, connectionId)
-            );
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> discoveryService.discoverResources(userId, orgId, connectionId)
+        );
 
-            assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
-            assertEquals("AWS STS role assumption failed (AccessDenied)", ex.getReason());
-            assertFalse(ex.getReason().contains("123456789012"));
-            verify(cloudSyncPersistenceService).markSyncFailed(
-                    connectionId, orgId, syncRunId, "AWS STS role assumption failed (AccessDenied)");
-            verify(cloudSyncPersistenceService, never())
-                    .saveDiscoveredResourcesAndMarkSuccess(any(), any(), any(), any());
-        }
+        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
+        assertEquals("AWS STS role assumption failed (AccessDenied)", ex.getReason());
+        assertFalse(ex.getReason().contains("123456789012"));
+        verify(cloudSyncPersistenceService).markSyncFailed(
+                connectionId, orgId, syncRunId, "AWS STS role assumption failed (AccessDenied)");
+        verify(cloudSyncPersistenceService, never())
+                .saveDiscoveredResourcesAndMarkSuccess(any(), any(), any(), any());
+    }
+
+    @Test
+    void discoverResources_missingDiscoveryCredentials_marksSyncFailedWithSanitizedError() {
+        when(authorizationService.requireRole(userId, orgId, OrganizationRole.ADMIN))
+                .thenReturn(new OrganizationContext(userId, orgId, OrganizationRole.ADMIN));
+        when(cloudSyncPersistenceService.claimQueuedOrStartSync(null, connectionId, orgId, userId))
+                .thenReturn(new SyncStartResult(activeConnection, syncRunId));
+        when(discoveryStsClientFactory.createDiscoveryStsClient(Region.AP_SOUTH_1))
+                .thenThrow(new DiscoveryCredentialException(
+                        "DISCOVERY_CREDENTIALS_MISSING",
+                        "Explicit AWS discovery credentials are not configured"
+                ));
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> discoveryService.discoverResources(userId, orgId, connectionId)
+        );
+
+        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
+        assertEquals("AWS discovery credentials error (DISCOVERY_CREDENTIALS_MISSING)", ex.getReason());
+        verifyNoInteractions(awsEc2DiscoveryAdapter, awsS3DiscoveryAdapter);
+        verify(cloudSyncPersistenceService).markSyncFailed(
+                connectionId, orgId, syncRunId, "AWS discovery credentials error (DISCOVERY_CREDENTIALS_MISSING)");
     }
 
     @Test
@@ -227,19 +252,18 @@ class ResourceDiscoveryServiceImplTest {
         when(awsEc2DiscoveryAdapter.discoverVpcs(eq(activeConnection), any()))
                 .thenThrow(new IllegalStateException("Raw internal EC2 detail"));
 
-        try (MockedStatic<StsClient> stsMock = mockStsSuccess()) {
-            ResponseStatusException ex = assertThrows(
-                    ResponseStatusException.class,
-                    () -> discoveryService.discoverResources(userId, orgId, connectionId)
-            );
+        mockStsSuccess();
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> discoveryService.discoverResources(userId, orgId, connectionId)
+        );
 
-            assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
-            assertEquals("Cloud resource discovery failed", ex.getReason());
-            verify(cloudSyncPersistenceService).markSyncFailed(
-                    connectionId, orgId, syncRunId, "Cloud resource discovery failed");
-            verify(cloudSyncPersistenceService, never())
-                    .saveDiscoveredResourcesAndMarkSuccess(any(), any(), any(), any());
-        }
+        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
+        assertEquals("Cloud resource discovery failed", ex.getReason());
+        verify(cloudSyncPersistenceService).markSyncFailed(
+                connectionId, orgId, syncRunId, "Cloud resource discovery failed");
+        verify(cloudSyncPersistenceService, never())
+                .saveDiscoveredResourcesAndMarkSuccess(any(), any(), any(), any());
     }
 
     @Test
@@ -257,17 +281,16 @@ class ResourceDiscoveryServiceImplTest {
                 eq(connectionId), eq(orgId), eq(syncRunId), any()))
                 .thenThrow(new DataRetrievalFailureException("DB constraint error"));
 
-        try (MockedStatic<StsClient> stsMock = mockStsSuccess()) {
-            ResponseStatusException ex = assertThrows(
-                    ResponseStatusException.class,
-                    () -> discoveryService.discoverResources(userId, orgId, connectionId)
-            );
+        mockStsSuccess();
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> discoveryService.discoverResources(userId, orgId, connectionId)
+        );
 
-            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, ex.getStatusCode());
-            assertEquals("Failed to persist discovered cloud resources", ex.getReason());
-            verify(cloudSyncPersistenceService).markSyncFailed(
-                    connectionId, orgId, syncRunId, "Failed to persist discovered cloud resources");
-        }
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, ex.getStatusCode());
+        assertEquals("Failed to persist discovered cloud resources", ex.getReason());
+        verify(cloudSyncPersistenceService).markSyncFailed(
+                connectionId, orgId, syncRunId, "Failed to persist discovered cloud resources");
     }
 
     @Test
@@ -287,14 +310,9 @@ class ResourceDiscoveryServiceImplTest {
         verifyNoInteractions(awsEc2DiscoveryAdapter, awsS3DiscoveryAdapter);
     }
 
-    private MockedStatic<StsClient> mockStsSuccess() {
+    private StsClient mockStsSuccess() {
         StsClient stsClient = mock(StsClient.class);
-        StsClientBuilder builder = mock(StsClientBuilder.class);
-        MockedStatic<StsClient> stsStatic = mockStatic(StsClient.class);
-        stsStatic.when(StsClient::builder).thenReturn(builder);
-        when(builder.region(any())).thenReturn(builder);
-        when(builder.credentialsProvider(any())).thenReturn(builder);
-        when(builder.build()).thenReturn(stsClient);
+        when(discoveryStsClientFactory.createDiscoveryStsClient(Region.AP_SOUTH_1)).thenReturn(stsClient);
 
         AssumeRoleResponse response = AssumeRoleResponse.builder()
                 .credentials(Credentials.builder()
@@ -305,7 +323,7 @@ class ResourceDiscoveryServiceImplTest {
                         .build())
                 .build();
         when(stsClient.assumeRole(any(AssumeRoleRequest.class))).thenReturn(response);
-        return stsStatic;
+        return stsClient;
     }
 
     private CloudResource buildResource(String type, String externalId) {
