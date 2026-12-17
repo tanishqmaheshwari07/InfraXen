@@ -8,16 +8,16 @@ spring:
   datasource:
     url: jdbc:postgresql://localhost:5433/infraxen?options=-c%20TimeZone%3DUTC
     username: ${POSTGRES_USER:infraxen_user}
-    password: ${POSTGRES_PASSWORD:InfraXenLocalDB_2026}
+    password: ${POSTGRES_PASSWORD}
     driver-class-name: org.postgresql.Driver
 
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    show-sql: ${SPRING_JPA_SHOW_SQL:false}
     properties:
       hibernate:
-        format_sql: true
+        format_sql: ${SPRING_JPA_FORMAT_SQL:false}
         jdbc:
           time_zone: Asia/Kolkata
 
@@ -29,11 +29,12 @@ spring:
     host: localhost
     port: 5672
     username: ${RABBITMQ_USER:infraxen_user}
-    password: ${RABBITMQ_PASSWORD:InfraXenLocalMQ_2026}
+    password: ${RABBITMQ_PASSWORD}
     connection-timeout: 10s
     publisher-confirm-type: correlated
     publisher-returns: true
     template:
+      mandatory: true
       retry:
         enabled: true
         initial-interval: 1000ms
@@ -48,10 +49,18 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: ${MANAGEMENT_ENDPOINTS_INCLUDE:health}
   endpoint:
     health:
-      show-details: always
+      show-details: ${MANAGEMENT_HEALTH_SHOW_DETAILS:when_authorized}
+
+logging:
+  level:
+    root: INFO
+    software.amazon.awssdk: WARN
+    org.apache.http: WARN
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: ERROR
 
 jwt:
   secret: ${JWT_SECRET}
@@ -63,3 +72,28 @@ jwt:
 
 cors:
   allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
+
+infraxen:
+  cloud:
+    discovery:
+      aws:
+        credential-mode: ${INFRAXEN_DISCOVERY_AWS_CREDENTIAL_MODE:EXPLICIT_KEYS}
+        access-key-id: ${INFRAXEN_DISCOVERY_AWS_ACCESS_KEY_ID:}
+        secret-access-key: ${INFRAXEN_DISCOVERY_AWS_SECRET_ACCESS_KEY:}
+        session-token: ${INFRAXEN_DISCOVERY_AWS_SESSION_TOKEN:}
+        profile-name: ${INFRAXEN_DISCOVERY_AWS_PROFILE_NAME:}
+        sts-region: ${INFRAXEN_DISCOVERY_AWS_STS_REGION:}
+  actions:
+    execution:
+      enabled: ${INFRAXEN_ACTIONS_EXECUTION_ENABLED:false}
+      dispatch:
+        confirm-timeout: ${INFRAXEN_ACTIONS_DISPATCH_CONFIRM_TIMEOUT:5s}
+      aws:
+        bootstrap-credential-mode: ${INFRAXEN_ACTIONS_AWS_BOOTSTRAP_CREDENTIAL_MODE:EXPLICIT_KEYS}
+        bootstrap-access-key-id: ${INFRAXEN_ACTIONS_AWS_BOOTSTRAP_ACCESS_KEY_ID:}
+        bootstrap-secret-access-key: ${INFRAXEN_ACTIONS_AWS_BOOTSTRAP_SECRET_ACCESS_KEY:}
+        bootstrap-session-token: ${INFRAXEN_ACTIONS_AWS_BOOTSTRAP_SESSION_TOKEN:}
+        bootstrap-region: ${INFRAXEN_ACTIONS_AWS_BOOTSTRAP_REGION:}
+      recovery:
+        outbox-scheduler-enabled: ${INFRAXEN_ACTIONS_OUTBOX_SCHEDULER_ENABLED:false}
+        lease-scheduler-enabled: ${INFRAXEN_ACTIONS_LEASE_SCHEDULER_ENABLED:false}

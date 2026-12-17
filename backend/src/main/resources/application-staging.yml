@@ -1,0 +1,45 @@
+# Staging profile — strictly requires explicit environment variables (no local credential fallbacks)
+spring:
+  datasource:
+    url: ${POSTGRES_URL}
+    username: ${POSTGRES_USER}
+    password: ${POSTGRES_PASSWORD}
+
+  jpa:
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+
+  rabbitmq:
+    host: ${RABBITMQ_HOST}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER}
+    password: ${RABBITMQ_PASSWORD}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: ${MANAGEMENT_ENDPOINTS_INCLUDE:health}
+  endpoint:
+    health:
+      show-details: ${MANAGEMENT_HEALTH_SHOW_DETAILS:never}
+
+jwt:
+  secret: ${JWT_SECRET}
+
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS}
+
+infraxen:
+  cloud:
+    discovery:
+      aws:
+        credential-mode: ${INFRAXEN_DISCOVERY_AWS_CREDENTIAL_MODE:EXPLICIT_KEYS}
+  actions:
+    execution:
+      enabled: false
+      recovery:
+        outbox-scheduler-enabled: false
+        lease-scheduler-enabled: false

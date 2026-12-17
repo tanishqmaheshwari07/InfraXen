@@ -1,0 +1,20 @@
+# Optional local-development convenience profile (activate with --spring.profiles.active=local)
+spring:
+  datasource:
+    password: ${POSTGRES_PASSWORD:InfraXenLocalDB_2026}
+  rabbitmq:
+    password: ${RABBITMQ_PASSWORD:InfraXenLocalMQ_2026}
+  jpa:
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always

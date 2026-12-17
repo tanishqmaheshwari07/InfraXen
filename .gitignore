@@ -1,7 +1,13 @@
-# Environment variables
+# Environment variables and local secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.jks
+credentials*
+.aws/
 
 # Java / Maven
 target/
@@ -17,10 +23,14 @@ dist/
 
 # Logs
 *.log
+logs/
 
 # Playwright / E2E QA artifacts
-frontend/playwright-report/
-frontend/test-results/
+**/playwright-report/
+**/test-results/
+**/blob-report/
+**/trace*.zip
+playwright/.cache/
 frontend/e2e/.auth/
 frontend/e2e/screenshots/
 
