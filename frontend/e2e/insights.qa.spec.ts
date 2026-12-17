@@ -198,11 +198,7 @@ function cleanupInsightsFixture(fx: InsightsFixture | undefined): void {
 DELETE FROM organizations WHERE id IN ('${fx.orgAId}', '${fx.orgBId}');
 DELETE FROM users WHERE id IN ('${fx.ownerUserId}', '${fx.memberUserId}');
 `;
-  try {
-    runPsql(sql);
-  } catch {
-    // Best-effort cleanup
-  }
+  runPsql(sql);
 }
 
 test.describe.serial('Phase 2.6 — Infrastructure Insights Live E2E QA', () => {

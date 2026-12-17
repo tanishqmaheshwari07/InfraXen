@@ -13,6 +13,7 @@ import {
   type TelemetryCollector,
 } from './helpers/qaHelpers';
 
+const LIVE_AWS_E2E_ENABLED = process.env.INFRAXEN_RUN_LIVE_AWS_E2E === 'true';
 const TARGET_ORG = process.env.INFRAXEN_QA_ORG ?? 'InfraXen AWS Lab';
 const TARGET_CONNECTION = process.env.INFRAXEN_QA_CONNECTION ?? 'AWS Mumbai Lab';
 
@@ -61,14 +62,14 @@ test.describe('Test 1 — Landing Page & Guest Protection (Real Frontend/Backend
 });
 
 test.describe('Test 2 — Authentication Lifecycle (Login, Refresh Persistence, Logout)', () => {
-  const adminCreds = getAdminCredentials();
+  const adminCreds = LIVE_AWS_E2E_ENABLED ? getAdminCredentials() : null;
 
   test('logs in with real ADMIN credentials, persists across refresh, and blocks routes after logout', async ({
     browser,
   }) => {
     test.skip(
-      !adminCreds,
-      'BLOCKED: Set INFRAXEN_QA_EMAIL and INFRAXEN_QA_PASSWORD via frontend/scripts/run-e2e-qa.ps1',
+      !LIVE_AWS_E2E_ENABLED || !adminCreds,
+      'Opt-in only: set INFRAXEN_RUN_LIVE_AWS_E2E=true and INFRAXEN_QA_EMAIL / INFRAXEN_QA_PASSWORD',
     );
 
     const context = await browser.newContext();
@@ -101,7 +102,7 @@ test.describe('Test 2 — Authentication Lifecycle (Login, Refresh Persistence, 
 });
 
 test.describe.serial('Tests 3–11 — Authenticated ADMIN Workflow QA', () => {
-  const adminCreds = getAdminCredentials();
+  const adminCreds = LIVE_AWS_E2E_ENABLED ? getAdminCredentials() : null;
   let context: BrowserContext;
   let page: Page;
   let telemetry: TelemetryCollector;

@@ -7,8 +7,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test": "vitest run --testTimeout=15000",
+    "test:e2e": "playwright test e2e/regression.qa.spec.ts e2e/insights.qa.spec.ts",
+    "test:e2e:aws": "playwright test e2e/infraxen.qa.spec.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",

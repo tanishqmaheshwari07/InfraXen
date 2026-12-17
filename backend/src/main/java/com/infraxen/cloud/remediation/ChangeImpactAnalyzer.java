@@ -111,13 +111,68 @@ public class ChangeImpactAnalyzer {
             );
         }
 
+        return analyzeResource(
+                finding.getOrganizationId(),
+                finding.getCloudConnectionId(),
+                targetResource,
+                connectionResources,
+                connectionRelationships,
+                boundedDepth,
+                timestamp,
+                finding.getId(),
+                finding.getRuleId()
+        );
+    }
+
+    public RemediationImpactResponse analyzeResource(
+            UUID organizationId,
+            UUID cloudConnectionId,
+            CloudResource targetResource,
+            List<CloudResource> connectionResources,
+            List<CloudResourceRelationship> connectionRelationships,
+            int requestedMaxDepth,
+            OffsetDateTime analyzedAt,
+            UUID findingId,
+            String ruleId) {
+
+        if (organizationId == null || cloudConnectionId == null) {
+            throw new IllegalArgumentException("organizationId and cloudConnectionId must not be null");
+        }
+
+        int boundedDepth = Math.max(MIN_ALLOWED_DEPTH, Math.min(MAX_ALLOWED_DEPTH, requestedMaxDepth));
+        OffsetDateTime timestamp = analyzedAt != null ? analyzedAt : OffsetDateTime.now();
+        List<String> warnings = new ArrayList<>();
+
+        if (targetResource == null) {
+            warnings.add("Target resource was not found in discovered inventory.");
+            return new RemediationImpactResponse(
+                    findingId, ruleId, null, cloudConnectionId,
+                    null, null, null, timestamp, boundedDepth, 0, 0,
+                    List.of(), List.of(), Map.of(), ImpactLevel.UNKNOWN,
+                    "Target resource is missing from current inventory; impact cannot be estimated.",
+                    AnalysisCompleteness.INCOMPLETE, false, List.copyOf(warnings), false
+            );
+        }
+
+        if (!cloudConnectionId.equals(targetResource.getCloudConnectionId())) {
+            warnings.add("Target resource belongs to a different cloud connection scope.");
+            return new RemediationImpactResponse(
+                    findingId, ruleId, targetResource.getId(), cloudConnectionId,
+                    targetResource.getResourceName(), safeType(targetResource.getResourceType()),
+                    targetResource.getExternalResourceId(), timestamp, boundedDepth, 0, 0,
+                    List.of(), List.of(), Map.of(), ImpactLevel.UNKNOWN,
+                    "Cross-connection target mismatch prevents impact analysis.",
+                    AnalysisCompleteness.INCOMPLETE, false, List.copyOf(warnings), false
+            );
+        }
+
         Map<UUID, CloudResource> resourcesById = new HashMap<>();
         resourcesById.put(targetResource.getId(), targetResource);
         if (connectionResources != null) {
             for (CloudResource res : connectionResources) {
                 if (res != null
                         && res.getId() != null
-                        && finding.getCloudConnectionId().equals(res.getCloudConnectionId())) {
+                        && cloudConnectionId.equals(res.getCloudConnectionId())) {
                     resourcesById.putIfAbsent(res.getId(), res);
                 }
             }
@@ -129,8 +184,8 @@ public class ChangeImpactAnalyzer {
                 if (rel == null
                         || rel.getSourceResourceId() == null
                         || rel.getTargetResourceId() == null
-                        || !finding.getOrganizationId().equals(rel.getOrganizationId())
-                        || !finding.getCloudConnectionId().equals(rel.getCloudConnectionId())) {
+                        || !organizationId.equals(rel.getOrganizationId())
+                        || !cloudConnectionId.equals(rel.getCloudConnectionId())) {
                     continue;
                 }
                 UUID src = rel.getSourceResourceId();
@@ -263,10 +318,10 @@ public class ChangeImpactAnalyzer {
         warnings.add("Impact analysis is a deterministic estimate from persisted graph relationships and does not guarantee AWS runtime behavior.");
 
         return new RemediationImpactResponse(
-                finding.getId(),
-                finding.getRuleId(),
+                findingId,
+                ruleId,
                 targetResource.getId(),
-                finding.getCloudConnectionId(),
+                cloudConnectionId,
                 targetResource.getResourceName(),
                 safeType(targetResource.getResourceType()),
                 targetResource.getExternalResourceId(),

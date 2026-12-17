@@ -11,6 +11,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { ActionPlanningWorkspace } from '@/components/insights/ActionPlanningWorkspace';
 import { Badge, Button, Skeleton, type BadgeVariant } from '@/components/ui';
 import {
   useFindingRemediation,
@@ -539,6 +540,13 @@ export function RemediationWorkspace({
           </div>
         ) : null}
       </div>
+
+      {/* Safe Action-Planning Workspace */}
+      <ActionPlanningWorkspace
+        organizationId={organizationId}
+        finding={finding}
+        targetResourceType={impact?.targetResourceType ?? null}
+      />
     </div>
   );
 }

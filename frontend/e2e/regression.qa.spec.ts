@@ -342,11 +342,7 @@ function cleanupRegressionFixture(fx: RegressionFixture | undefined): void {
   if (userIds) statements.push(`DELETE FROM users WHERE id IN (${userIds});`);
   if (statements.length === 0) return;
 
-  try {
-    runPsql(statements.join('\n'));
-  } catch {
-    // Best-effort cleanup
-  }
+  runPsql(statements.join('\n'));
 }
 
 test.describe.serial('Phase 2.7 — Full Application Regression & Resilience QA', () => {
@@ -813,16 +809,22 @@ test.describe.serial('Phase 2.7 — Full Application Regression & Resilience QA'
     await login(page, { email: fx.ownerEmail, password: fx.password });
     await selectOrganization(page, fx.orgAName);
 
-    const graphPromise = waitForApiResponse(page, '/resources/graph', 'GET');
-    await page.goto(`/app/topology?cloudConnectionId=${fx.connA1Id}`);
-    const graphRes = await graphPromise;
+    const [graphRes] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.request().method() === 'GET' &&
+          res.url().includes('/resources/graph') &&
+          !res.url().includes('/validate') &&
+          res.url().includes(`cloudConnectionId=${fx.connA1Id}`),
+      ),
+      page.goto(`/app/topology?cloudConnectionId=${fx.connA1Id}`),
+    ]);
     expect(graphRes.status()).toBe(200);
-    const graphPayload = (await graphRes.json()) as { nodeCount: number; edgeCount: number };
-    expect(graphPayload.nodeCount).toBeGreaterThanOrEqual(5);
-    expect(graphPayload.edgeCount).toBeGreaterThanOrEqual(6);
 
     await expect(page.locator('.react-flow__node').first()).toBeVisible();
     await expect(page.locator('.react-flow__edge').first()).toBeVisible();
+    expect(await page.locator('.react-flow__node').count()).toBeGreaterThanOrEqual(5);
+    expect(await page.locator('.react-flow__edge').count()).toBeGreaterThanOrEqual(6);
 
     // Topology zoom, fit & minimap controls
     await page.getByRole('button', { name: 'Zoom in topology' }).click();
@@ -842,15 +844,19 @@ test.describe.serial('Phase 2.7 — Full Application Regression & Resilience QA'
     await expect(inspector.getByText('qa-reg-app-instance').first()).toBeVisible();
 
     // Lifecycle switcher on Topology loads STALE graph cleanly
-    const staleGraphPromise = waitForApiResponse(page, 'lifecycleStatus=STALE', 'GET');
-    await page.getByRole('button', { name: 'STALE', exact: true }).click();
-    expect((await staleGraphPromise).status()).toBe(200);
+    const [staleGraphRes] = await Promise.all([
+      waitForApiResponse(page, 'lifecycleStatus=STALE', 'GET'),
+      page.getByRole('button', { name: 'STALE', exact: true }).click(),
+    ]);
+    expect(staleGraphRes.status()).toBe(200);
     await expect(page.locator('.react-flow__node').filter({ hasText: 'qa-reg-stale-bucket' })).toBeVisible();
 
     // Graph Validation page loads real validation summary
-    const valPromise = waitForApiResponse(page, '/resources/graph/validate', 'GET');
-    await page.goto(`/app/validation?cloudConnectionId=${fx.connA1Id}`);
-    expect((await valPromise).status()).toBe(200);
+    const [valRes] = await Promise.all([
+      waitForApiResponse(page, '/resources/graph/validate', 'GET'),
+      page.goto(`/app/validation?cloudConnectionId=${fx.connA1Id}`),
+    ]);
+    expect(valRes.status()).toBe(200);
     await expect(
       page.getByRole('heading', { name: 'Infrastructure Graph Validation' }),
     ).toBeVisible();

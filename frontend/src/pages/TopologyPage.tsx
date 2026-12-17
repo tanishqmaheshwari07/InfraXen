@@ -281,6 +281,7 @@ function TopologyWorkspace() {
     baseLayout.flowEdges,
   );
 
+  const flowContainerRef = useRef<HTMLDivElement | null>(null);
   const setCenterRef = useRef(setCenter);
   setCenterRef.current = setCenter;
   const selectResourceRef = useRef(selectResource);
@@ -291,18 +292,56 @@ function TopologyWorkspace() {
     setEdges(baseLayout.flowEdges);
     setSelectedEdge(null);
 
+    const scheduleViewportAction = (runViewportAction: () => void) => {
+      let disposed = false;
+      let executed = false;
+      let observer: ResizeObserver | null = null;
+
+      const executeIfVisible = () => {
+        if (disposed || executed) return false;
+        const el = flowContainerRef.current;
+        if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) {
+          return false;
+        }
+        executed = true;
+        observer?.disconnect();
+        observer = null;
+        runViewportAction();
+        return true;
+      };
+
+      const timer = setTimeout(() => {
+        if (executeIfVisible() || disposed) {
+          return;
+        }
+        const el = flowContainerRef.current;
+        if (el && typeof ResizeObserver === 'function') {
+          observer = new ResizeObserver(() => {
+            executeIfVisible();
+          });
+          observer.observe(el);
+        }
+      }, 40);
+
+      return () => {
+        disposed = true;
+        clearTimeout(timer);
+        observer?.disconnect();
+        observer = null;
+      };
+    };
+
     if (urlResourceId) {
       const target = baseLayout.flowNodes.find((n) => n.id === urlResourceId);
       if (target) {
         setSelectedNodeId(target.id);
         selectResourceRef.current(target.id, isDesktopLg);
-        const timer = setTimeout(() => {
+        return scheduleViewportAction(() => {
           void setCenterRef.current(target.position.x + 120, target.position.y + 40, {
             zoom: 1.05,
             duration: 320,
           });
-        }, 40);
-        return () => clearTimeout(timer);
+        });
       }
       setSelectedNodeId(null);
     } else {
@@ -310,10 +349,9 @@ function TopologyWorkspace() {
     }
 
     if (baseLayout.flowNodes.length > 0) {
-      const timer = setTimeout(() => {
+      return scheduleViewportAction(() => {
         void fitView({ padding: 0.18, duration: 280 });
-      }, 40);
-      return () => clearTimeout(timer);
+      });
     }
   }, [baseLayout, urlResourceId, setNodes, setEdges, fitView, isDesktopLg]);
 
@@ -873,7 +911,7 @@ function TopologyWorkspace() {
         </Card>
       ) : (
         <Card className="overflow-hidden relative">
-          <div className="h-[600px] w-full bg-canvas relative">
+          <div ref={flowContainerRef} className="h-[600px] w-full bg-canvas relative">
             <ReactFlow
               nodes={nodes}
               edges={edges}

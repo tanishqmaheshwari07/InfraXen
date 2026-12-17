@@ -5,12 +5,13 @@ export interface NormalizedApiError {
   status: number;
   message: string;
   validationErrors?: Record<string, string>;
+  validationMessages?: string[];
 }
 
 interface BackendErrorBody {
   message?: string;
   error?: string;
-  validationErrors?: Record<string, string>;
+  validationErrors?: Record<string, string> | string[];
 }
 
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
@@ -96,6 +97,14 @@ function buildSafeErrorMessage(status: number, body?: BackendErrorBody): string 
       ? serverMessage
       : 'An unexpected server error occurred. Please try again.';
   }
+  if (status === 400 && !serverMessage && Array.isArray(body?.validationErrors)) {
+    const hasMessage = body.validationErrors.some(
+      (item) => typeof item === 'string' && item.trim().length > 0,
+    );
+    if (hasMessage) {
+      return 'Request validation failed.';
+    }
+  }
   return serverMessage || body?.error || 'Request could not be completed.';
 }
 
@@ -136,10 +145,24 @@ apiClient.interceptors.response.use(
       }
     }
 
+    const rawValidationErrors = error.response?.data?.validationErrors;
+    const validationMessages = Array.isArray(rawValidationErrors)
+      ? rawValidationErrors.filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0,
+        )
+      : undefined;
+    const validationErrors =
+      rawValidationErrors &&
+      typeof rawValidationErrors === 'object' &&
+      !Array.isArray(rawValidationErrors)
+        ? rawValidationErrors
+        : undefined;
+
     const normalized: NormalizedApiError = {
       status,
       message: buildSafeErrorMessage(status, error.response?.data),
-      validationErrors: error.response?.data?.validationErrors,
+      validationErrors,
+      ...(validationMessages && validationMessages.length > 0 ? { validationMessages } : {}),
     };
 
     return Promise.reject(normalized);
