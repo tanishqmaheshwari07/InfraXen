@@ -28,7 +28,14 @@ public class ActionExecutionExecutorRegistry {
         if (registeredExecutors != null) {
             for (InfrastructureActionExecutor executor : registeredExecutors) {
                 if (executor != null && executor.supportedActionType() != null) {
-                    map.put(executor.supportedActionType(), executor);
+                    InfrastructureActionExecutor previous =
+                            map.putIfAbsent(executor.supportedActionType(), executor);
+                    if (previous != null) {
+                        throw new IllegalStateException(
+                                "Duplicate InfrastructureActionExecutor registered for actionType="
+                                        + executor.supportedActionType()
+                        );
+                    }
                 }
             }
         }

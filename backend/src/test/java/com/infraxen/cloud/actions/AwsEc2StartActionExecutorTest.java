@@ -434,6 +434,58 @@ class AwsEc2StartActionExecutorTest {
         return resource;
     }
 
+    @Test
+    void pollUntilRunning_capsSleepDurationToRemainingDeadline() {
+        AwsActionExecutionProperties tightProps = new AwsActionExecutionProperties();
+        tightProps.setVerificationTimeout(java.time.Duration.ofMillis(5000));
+        tightProps.setVerificationPollInterval(java.time.Duration.ofMillis(3000));
+        tightProps.setMaxVerificationAttempts(5);
+
+        java.util.concurrent.atomic.AtomicReference<Instant> nowRef =
+                new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
+        Clock advancingClock = new Clock() {
+            @Override
+            public java.time.ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return nowRef.get();
+            }
+        };
+        java.util.List<Long> recordedSleeps = new java.util.ArrayList<>();
+        AwsEc2StartActionExecutor.Sleeper trackingSleeper = millis -> {
+            recordedSleeps.add(millis);
+            nowRef.set(nowRef.get().plusMillis(millis));
+        };
+
+        AwsEc2StartActionExecutor timedExecutor = new AwsEc2StartActionExecutor(
+                connectionRepository,
+                resourceRepository,
+                credentialProvider,
+                tightProps,
+                (creds, region) -> ec2Client,
+                trackingSleeper,
+                advancingClock
+        );
+
+        when(ec2Client.describeInstances(any(DescribeInstancesRequest.class)))
+                .thenReturn(describeResponse(ACCOUNT_ID, INSTANCE_ID, InstanceStateName.STOPPED));
+        when(ec2Client.startInstances(any(StartInstancesRequest.class)))
+                .thenReturn(StartInstancesResponse.builder().build());
+
+        InfrastructureActionExecutionResult result = timedExecutor.execute(buildCommand(OrganizationRole.ADMIN, true));
+        assertEquals(InfrastructureActionExecutionStatus.UNKNOWN, result.outcomeStatus());
+        assertEquals("VERIFICATION_DEADLINE_EXCEEDED", result.failureCode());
+        assertEquals(java.util.List.of(3000L, 2000L), recordedSleeps);
+    }
+
     private InfrastructureActionExecutionCommand buildCommand(OrganizationRole role, boolean trusted) {
         return new InfrastructureActionExecutionCommand(
                 UUID.randomUUID(),

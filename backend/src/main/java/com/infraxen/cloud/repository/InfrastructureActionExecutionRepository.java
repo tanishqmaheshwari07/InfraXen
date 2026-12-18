@@ -173,4 +173,29 @@ public interface InfrastructureActionExecutionRepository
             InfrastructureActionExecutionStatus executionStatus,
             OffsetDateTime cutoff
     );
+
+    List<InfrastructureActionExecution> findByExecutionStatusAndLeaseExpiresAtLessThanEqualOrderByLeaseExpiresAtAscIdAsc(
+            InfrastructureActionExecutionStatus executionStatus,
+            OffsetDateTime cutoff,
+            Pageable pageable
+    );
+
+    @Query("""
+            SELECT e
+            FROM InfrastructureActionExecution e
+            WHERE e.executionStatus = :executionStatus
+              AND e.leaseExpiresAt <= :cutoff
+              AND (
+                  e.leaseExpiresAt > :cursorLeaseExpiresAt
+                  OR (e.leaseExpiresAt = :cursorLeaseExpiresAt AND e.id > :cursorId)
+              )
+            ORDER BY e.leaseExpiresAt ASC, e.id ASC
+            """)
+    List<InfrastructureActionExecution> findExpiredLeasesAfterCursor(
+            @Param("executionStatus") InfrastructureActionExecutionStatus executionStatus,
+            @Param("cutoff") OffsetDateTime cutoff,
+            @Param("cursorLeaseExpiresAt") OffsetDateTime cursorLeaseExpiresAt,
+            @Param("cursorId") UUID cursorId,
+            Pageable pageable
+    );
 }

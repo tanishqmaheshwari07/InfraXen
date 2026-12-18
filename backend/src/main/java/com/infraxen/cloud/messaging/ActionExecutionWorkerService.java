@@ -54,6 +54,8 @@ public class ActionExecutionWorkerService {
 
     private static final Logger log = LoggerFactory.getLogger(ActionExecutionWorkerService.class);
     private static final Duration DEFAULT_LEASE_DURATION = Duration.ofMinutes(5);
+    static final int LEASE_RECOVERY_BATCH_SIZE = 100;
+    static final int MAX_LEASE_RECOVERY_BATCHES = 10;
 
     private final InfrastructureActionExecutionRepository executionRepository;
     private final InfrastructureActionRequestRepository actionRequestRepository;
@@ -208,6 +210,7 @@ public class ActionExecutionWorkerService {
                     dispatchAuth != null ? dispatchAuth.observedStatus() : null
             );
             if (dispatchAuth != null
+                    && !dispatchAuth.settledPreDispatchFailure()
                     && dispatchAuth.observedStatus() != null
                     && dispatchAuth.observedStatus() != InfrastructureActionExecutionStatus.RUNNING) {
                 return ProcessingOutcome.DUPLICATE_IGNORED;
@@ -270,20 +273,58 @@ public class ActionExecutionWorkerService {
 
     public int recoverExpiredLeases(OffsetDateTime now) {
         OffsetDateTime cutoff = now != null ? now : OffsetDateTime.now();
-        List<InfrastructureActionExecution> expiredCandidates = executionRepository
-                .findByExecutionStatusAndLeaseExpiresAtLessThanEqual(
-                        InfrastructureActionExecutionStatus.RUNNING,
-                        cutoff
-                );
         int recovered = 0;
-        for (InfrastructureActionExecution candidate : expiredCandidates) {
-            if (recoverSingleExpiredLease(
-                    candidate.getOrganizationId(),
-                    candidate.getCloudConnectionId(),
-                    candidate.getId(),
-                    cutoff)) {
-                recovered++;
+        OffsetDateTime cursorLeaseExpiresAt = null;
+        UUID cursorId = null;
+
+        for (int batchIndex = 0; batchIndex < MAX_LEASE_RECOVERY_BATCHES; batchIndex++) {
+            List<InfrastructureActionExecution> expiredCandidates = (cursorLeaseExpiresAt == null)
+                    ? executionRepository.findByExecutionStatusAndLeaseExpiresAtLessThanEqualOrderByLeaseExpiresAtAscIdAsc(
+                            InfrastructureActionExecutionStatus.RUNNING,
+                            cutoff,
+                            org.springframework.data.domain.PageRequest.of(0, LEASE_RECOVERY_BATCH_SIZE)
+                    )
+                    : executionRepository.findExpiredLeasesAfterCursor(
+                            InfrastructureActionExecutionStatus.RUNNING,
+                            cutoff,
+                            cursorLeaseExpiresAt,
+                            cursorId,
+                            org.springframework.data.domain.PageRequest.of(0, LEASE_RECOVERY_BATCH_SIZE)
+                    );
+
+            if (expiredCandidates == null || expiredCandidates.isEmpty()) {
+                break;
             }
+
+            for (InfrastructureActionExecution candidate : expiredCandidates) {
+                try {
+                    if (recoverSingleExpiredLease(
+                            candidate.getOrganizationId(),
+                            candidate.getCloudConnectionId(),
+                            candidate.getId(),
+                            cutoff)) {
+                        recovered++;
+                    }
+                } catch (Exception ex) {
+                    log.error(
+                            "Lease recovery item failed executionId={} organizationId={} connectionId={} error={}",
+                            candidate.getId(),
+                            candidate.getOrganizationId(),
+                            candidate.getCloudConnectionId(),
+                            com.infraxen.cloud.actions.SensitiveDataSanitizer.sanitizeThrowableSummary(ex, 160)
+                    );
+                }
+            }
+
+            if (expiredCandidates.size() < LEASE_RECOVERY_BATCH_SIZE) {
+                break;
+            }
+            InfrastructureActionExecution last = expiredCandidates.get(expiredCandidates.size() - 1);
+            if (last.getLeaseExpiresAt() == null || last.getId() == null) {
+                break;
+            }
+            cursorLeaseExpiresAt = last.getLeaseExpiresAt();
+            cursorId = last.getId();
         }
         return recovered;
     }
@@ -723,7 +764,7 @@ public class ActionExecutionWorkerService {
                         Map.of("preDispatchFailure", true)
                 )
         );
-        return DispatchAuthorizationResult.denied(reasonCode, InfrastructureActionExecutionStatus.RUNNING);
+        return DispatchAuthorizationResult.deniedPreDispatch(reasonCode, InfrastructureActionExecutionStatus.FAILED);
     }
 
     private String normalizeWorkerId(String workerId) {
@@ -737,16 +778,23 @@ public class ActionExecutionWorkerService {
     public record DispatchAuthorizationResult(
             boolean authorized,
             String reasonCode,
-            InfrastructureActionExecutionStatus observedStatus
+            InfrastructureActionExecutionStatus observedStatus,
+            boolean settledPreDispatchFailure
     ) {
         static DispatchAuthorizationResult allowed() {
-            return new DispatchAuthorizationResult(true, "AUTHORIZED", InfrastructureActionExecutionStatus.RUNNING);
+            return new DispatchAuthorizationResult(true, "AUTHORIZED", InfrastructureActionExecutionStatus.RUNNING, false);
         }
 
         static DispatchAuthorizationResult denied(
                 String reasonCode,
                 InfrastructureActionExecutionStatus observedStatus) {
-            return new DispatchAuthorizationResult(false, reasonCode, observedStatus);
+            return new DispatchAuthorizationResult(false, reasonCode, observedStatus, false);
+        }
+
+        static DispatchAuthorizationResult deniedPreDispatch(
+                String reasonCode,
+                InfrastructureActionExecutionStatus observedStatus) {
+            return new DispatchAuthorizationResult(false, reasonCode, observedStatus, true);
         }
     }
 

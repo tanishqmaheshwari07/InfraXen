@@ -83,4 +83,18 @@ class SensitiveDataSanitizerTest {
         assertFalse(reason.contains("deadbeef1234"));
         assertTrue(reason.contains("[REDACTED]"));
     }
+
+    @Test
+    void sanitizeTextRedactsExternalIdVariants() {
+        String raw = "AssumeRole failed externalId=ext-secret-123 external_id=\"ext-secret-456\" "
+                + "'externalId': 'ext-secret-789' status=AccessDenied";
+
+        String sanitized = SensitiveDataSanitizer.sanitizeText(raw, 500);
+        assertNotNull(sanitized);
+        assertFalse(sanitized.contains("ext-secret-123"));
+        assertFalse(sanitized.contains("ext-secret-456"));
+        assertFalse(sanitized.contains("ext-secret-789"));
+        assertTrue(sanitized.contains("AccessDenied"));
+        assertTrue(sanitized.contains("[REDACTED]"));
+    }
 }

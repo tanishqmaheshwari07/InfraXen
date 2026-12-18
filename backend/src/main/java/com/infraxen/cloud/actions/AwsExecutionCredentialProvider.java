@@ -137,8 +137,7 @@ public class AwsExecutionCredentialProvider {
         } catch (Exception ex) {
             throw new ExecutionCredentialException(
                     "STS_ASSUME_ROLE_FAILED",
-                    "Failed to assume dedicated AWS execution role: " + sanitizeExceptionMessage(ex),
-                    ex);
+                    "Failed to assume dedicated AWS execution role: " + sanitizeExceptionMessage(ex));
         }
 
         if (assumeRoleResponse == null || assumeRoleResponse.credentials() == null) {
@@ -238,8 +237,7 @@ public class AwsExecutionCredentialProvider {
         } catch (Exception ex) {
             throw new ExecutionCredentialException(
                     "CALLER_IDENTITY_FAILED",
-                    "Failed to verify assumed execution role caller identity: " + sanitizeExceptionMessage(ex),
-                    ex);
+                    "Failed to verify assumed execution role caller identity: " + sanitizeExceptionMessage(ex));
         }
     }
 

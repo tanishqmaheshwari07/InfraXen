@@ -24,7 +24,7 @@ public final class SensitiveDataSanitizer {
                     + "|secret_?access_?key|access_?key_?id|session_?token|security_?token"
                     + "|x-amz-security-token|x-amz-credential|x-amz-signature"
                     + "|authorization|api_?key|client_?secret|private_?key"
-                    + "|refresh_?token|access_?token|id_?token|jwt_?secret"
+                    + "|refresh_?token|access_?token|id_?token|jwt_?secret|external_?id"
                     + "|credentials?|password|passwd|pwd|secret|token)"
                     + "[\"']?\\s*[:=]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s,;}\\]]+)");
 

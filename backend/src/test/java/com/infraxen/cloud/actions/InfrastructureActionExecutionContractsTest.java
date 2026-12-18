@@ -8,6 +8,7 @@ import jakarta.validation.Validator;
 import org.junit.jupiter.api.Test;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -207,5 +208,26 @@ class InfrastructureActionExecutionContractsTest {
         };
         assertEquals(InfrastructureActionType.START_EC2_INSTANCE, testOnlyNoOp.supportedActionType());
         assertEquals(InfrastructureActionExecutionStatus.FAILED, testOnlyNoOp.execute(cmd).outcomeStatus());
+    }
+
+    @Test
+    void executorRegistry_handlesEmptyUniqueMissingAndRejectsDuplicateActionType() {
+        ActionExecutionExecutorRegistry empty = new ActionExecutionExecutorRegistry();
+        assertTrue(empty.findExecutor(InfrastructureActionType.START_EC2_INSTANCE).isEmpty());
+        assertTrue(empty.findExecutor(null).isEmpty());
+
+        InfrastructureActionExecutor startExecutor = new MockInfrastructureActionExecutor(
+                InfrastructureActionType.START_EC2_INSTANCE,
+                MockInfrastructureActionExecutor.MockOutcomeMode.SIMULATED_SUCCESS);
+        ActionExecutionExecutorRegistry unique = new ActionExecutionExecutorRegistry(List.of(startExecutor));
+        assertTrue(unique.findExecutor(InfrastructureActionType.START_EC2_INSTANCE).isPresent());
+        assertTrue(unique.findExecutor(InfrastructureActionType.STOP_EC2_INSTANCE).isEmpty());
+
+        InfrastructureActionExecutor duplicateStartExecutor = new MockInfrastructureActionExecutor(
+                InfrastructureActionType.START_EC2_INSTANCE,
+                MockInfrastructureActionExecutor.MockOutcomeMode.SIMULATED_FAILURE);
+        IllegalStateException dupEx = assertThrows(IllegalStateException.class,
+                () -> new ActionExecutionExecutorRegistry(List.of(startExecutor, duplicateStartExecutor)));
+        assertTrue(dupEx.getMessage().contains("START_EC2_INSTANCE"));
     }
 }

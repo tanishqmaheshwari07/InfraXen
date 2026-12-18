@@ -1190,7 +1190,8 @@ class InfrastructureActionExecutionIntegrationTest {
                 transactionManager
         );
 
-        assertThrows(IllegalStateException.class, () -> batchDispatchService.dispatchPendingOutboxBatch(10));
+        int published = batchDispatchService.dispatchPendingOutboxBatch(10);
+        assertEquals(1, published, "Candidate #1 succeeds while candidate #2 failure is isolated");
 
         InfrastructureActionExecution persisted1 = executionRepository.findById(exec1.executionId()).orElseThrow();
         InfrastructureActionExecution persisted2 = executionRepository.findById(exec2.executionId()).orElseThrow();

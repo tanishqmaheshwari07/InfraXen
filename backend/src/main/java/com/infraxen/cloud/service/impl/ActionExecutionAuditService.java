@@ -72,7 +72,6 @@ public class ActionExecutionAuditService {
             details.putAll(rawDetails);
         }
         details.put("executionId", executionId.toString());
-        details.put("executionSupported", false);
         if (actorUserId == null) {
             details.put("actorType", (systemActor == null || systemActor.isBlank()) ? "SYSTEM_WORKER" : systemActor.trim());
         } else {

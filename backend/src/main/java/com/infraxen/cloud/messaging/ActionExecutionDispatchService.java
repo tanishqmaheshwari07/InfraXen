@@ -189,6 +189,7 @@ public class ActionExecutionDispatchService {
 
             awaitAndVerifyConfirmation(correlationData);
 
+            execution.setDispatchAttemptCount(nextAttemptNumber);
             execution.setDispatchStatus(DISPATCH_PUBLISHED);
             execution.setDispatchedAt(now);
             execution.setNextDispatchAttemptAt(null);
@@ -375,11 +376,21 @@ public class ActionExecutionDispatchService {
                 );
         int publishedCount = 0;
         for (InfrastructureActionExecution candidate : recoverable) {
-            if (dispatchPendingExecution(
-                    candidate.getOrganizationId(),
-                    candidate.getCloudConnectionId(),
-                    candidate.getId())) {
-                publishedCount++;
+            try {
+                if (dispatchPendingExecution(
+                        candidate.getOrganizationId(),
+                        candidate.getCloudConnectionId(),
+                        candidate.getId())) {
+                    publishedCount++;
+                }
+            } catch (Exception ex) {
+                log.error(
+                        "Outbox recovery batch item failed executionId={} organizationId={} connectionId={} error={}",
+                        candidate.getId(),
+                        candidate.getOrganizationId(),
+                        candidate.getCloudConnectionId(),
+                        SensitiveDataSanitizer.sanitizeThrowableSummary(ex, 160)
+                );
             }
         }
         return publishedCount;

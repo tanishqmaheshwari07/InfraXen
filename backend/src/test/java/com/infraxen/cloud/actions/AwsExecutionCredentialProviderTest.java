@@ -21,7 +21,9 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -419,6 +421,44 @@ class AwsExecutionCredentialProviderTest {
         connection.setExternalId(externalId);
         connection.setRoleArn(readOnlyRoleArn);
         return connection;
+    }
+
+    @Test
+    void stsAndCallerIdentityFailures_omitRawSdkCauseAndSanitizeSensitiveValues() {
+        CloudConnection connection = buildConnection("ext-secret-999", READ_ONLY_ROLE);
+        properties.setDefaultExecutionRoleArn(EXEC_ROLE);
+
+        when(baseStsClient.assumeRole(any(AssumeRoleRequest.class)))
+                .thenThrow(new RuntimeException("STS denied externalId=ext-secret-999 sessionToken=tok-abc"));
+
+        AwsExecutionCredentialProvider.ExecutionCredentialException assumeEx = assertThrows(
+                AwsExecutionCredentialProvider.ExecutionCredentialException.class,
+                () -> provider.assumeExecutionCredentials(buildCommand(), connection));
+        assertEquals("STS_ASSUME_ROLE_FAILED", assumeEx.getErrorCode());
+        assertNull(assumeEx.getCause());
+        assertFalse(assumeEx.getMessage().contains("ext-secret-999"));
+        assertFalse(assumeEx.getMessage().contains("tok-abc"));
+
+        when(baseStsClient.assumeRole(any(AssumeRoleRequest.class))).thenReturn(
+                AssumeRoleResponse.builder()
+                        .credentials(Credentials.builder()
+                                .accessKeyId("ASIA1234567890ABCDEF")
+                                .secretAccessKey("secret-val")
+                                .sessionToken("session-tok")
+                                .build())
+                        .assumedRoleUser(AssumedRoleUser.builder()
+                                .arn("arn:aws:sts::123456789012:assumed-role/InfraXenExecutionRole/infraxen-exec-test")
+                                .build())
+                        .build());
+        when(verifyStsClient.getCallerIdentity())
+                .thenThrow(new RuntimeException("Verify failed secret=verySecret123"));
+
+        AwsExecutionCredentialProvider.ExecutionCredentialException verifyEx = assertThrows(
+                AwsExecutionCredentialProvider.ExecutionCredentialException.class,
+                () -> provider.assumeExecutionCredentials(buildCommand(), connection));
+        assertEquals("CALLER_IDENTITY_FAILED", verifyEx.getErrorCode());
+        assertNull(verifyEx.getCause());
+        assertFalse(verifyEx.getMessage().contains("verySecret123"));
     }
 
     private InfrastructureActionExecutionCommand buildCommand() {

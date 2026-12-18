@@ -448,7 +448,11 @@ public class AwsEc2StartActionExecutor implements InfrastructureActionExecutor {
                 break;
             }
 
-            long sleepMillis = pollInterval.toMillis();
+            long remainingMillis = Duration.between(Instant.now(clock), deadline).toMillis();
+            if (remainingMillis <= 0) {
+                break;
+            }
+            long sleepMillis = Math.min(pollInterval.toMillis(), remainingMillis);
             if (sleepMillis > 0) {
                 try {
                     sleeper.sleep(sleepMillis);

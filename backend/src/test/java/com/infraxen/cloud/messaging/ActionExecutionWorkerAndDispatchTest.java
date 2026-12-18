@@ -72,6 +72,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -469,8 +470,8 @@ class ActionExecutionWorkerAndDispatchTest {
         active.setExecutionStatus(InfrastructureActionExecutionStatus.RUNNING);
         active.setLeaseExpiresAt(now.plusMinutes(4));
 
-        when(executionRepository.findByExecutionStatusAndLeaseExpiresAtLessThanEqual(
-                eq(InfrastructureActionExecutionStatus.RUNNING), any()))
+        when(executionRepository.findByExecutionStatusAndLeaseExpiresAtLessThanEqualOrderByLeaseExpiresAtAscIdAsc(
+                eq(InfrastructureActionExecutionStatus.RUNNING), any(), any()))
                 .thenReturn(List.of(preDispatch, postDispatch, active));
         when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(execId, orgId, connId))
                 .thenReturn(Optional.of(preDispatch));
@@ -833,5 +834,215 @@ class ActionExecutionWorkerAndDispatchTest {
 
         assertEquals(ProcessingOutcome.DUPLICATE_IGNORED, outcome);
         assertEquals(InfrastructureActionExecutionStatus.UNKNOWN, exec.getExecutionStatus());
+    }
+
+    @Test
+    void dispatchService_incrementsAttemptCountOnFirstSuccessAndRetrySuccessWithoutDoubleIncrement() throws Exception {
+        ActionExecutionDispatchService dispatchService =
+                new ActionExecutionDispatchService(executionRepository, rabbitTemplate, objectMapper);
+        InfrastructureActionExecution execution = queuedExecutionWithValidSnapshot();
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(execId, orgId, connId))
+                .thenReturn(Optional.of(execution));
+        when(executionRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(rabbitTemplate.isConfirmListener()).thenReturn(true);
+        when(rabbitTemplate.isReturnListener()).thenReturn(true);
+
+        doAnswer(inv -> {
+            CorrelationData cd = inv.getArgument(4);
+            cd.getFuture().complete(new CorrelationData.Confirm(true, null));
+            return null;
+        }).when(rabbitTemplate).convertAndSend(
+                any(String.class), any(String.class), any(String.class),
+                any(MessagePostProcessor.class), any(CorrelationData.class));
+
+        // 1. First-attempt success -> dispatchAttemptCount becomes 1 (no double increment)
+        assertTrue(dispatchService.dispatchPendingExecution(orgId, connId, execId));
+        assertEquals("PUBLISHED", execution.getDispatchStatus());
+        assertEquals(1, execution.getDispatchAttemptCount());
+
+        // 2. Retry success after 1 failure -> dispatchAttemptCount becomes 2
+        InfrastructureActionExecution retried = queuedExecutionWithValidSnapshot();
+        retried.setId(UUID.randomUUID());
+        retried.setDispatchStatus("FAILED");
+        retried.setDispatchAttemptCount(1);
+        retried.setNextDispatchAttemptAt(null);
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(retried.getId(), orgId, connId))
+                .thenReturn(Optional.of(retried));
+
+        assertTrue(dispatchService.dispatchPendingExecution(orgId, connId, retried.getId()));
+        assertEquals("PUBLISHED", retried.getDispatchStatus());
+        assertEquals(2, retried.getDispatchAttemptCount());
+    }
+
+    @Test
+    void authorizeExecutorDispatch_preDispatchDenialReturnsActualFailedObservedStatusAndNeverInvokesExecutor() {
+        InfrastructureActionExecution exec = queuedExecutionWithValidSnapshot();
+        wireEligibleDependencies(exec);
+
+        PlatformTransactionManager localTx = mock(PlatformTransactionManager.class);
+        when(localTx.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        InfrastructureActionExecutor spyExecutor = mock(InfrastructureActionExecutor.class);
+        when(spyExecutor.supportedActionType()).thenReturn(InfrastructureActionType.START_EC2_INSTANCE);
+
+        ActionExecutionWorkerService worker = buildWorkerService(List.of(spyExecutor), localTx);
+
+        // Simulate execution claimed as RUNNING by worker-pre-deny, then execution disabled before dispatch auth
+        exec.setExecutionStatus(InfrastructureActionExecutionStatus.RUNNING);
+        exec.setWorkerId("worker-pre-deny");
+        exec.setLeaseExpiresAt(now.plusMinutes(5));
+        executionProperties.setEnabled(false);
+
+        var auth = worker.authorizeExecutorDispatch(orgId, connId, execId, "worker-pre-deny", now);
+        assertFalse(auth.authorized());
+        assertTrue(auth.settledPreDispatchFailure());
+        assertEquals(InfrastructureActionExecutionStatus.FAILED, auth.observedStatus());
+        assertEquals(InfrastructureActionExecutionStatus.FAILED, exec.getExecutionStatus());
+        verify(spyExecutor, org.mockito.Mockito.never()).execute(any());
+
+        // End-to-end processExecutionMessage still returns REJECTED_POLICY_OR_DISABLED when pre-dispatch fails
+        InfrastructureActionExecution exec2 = queuedExecutionWithValidSnapshot();
+        wireEligibleDependencies(exec2);
+        executionProperties.setEnabled(true);
+        CloudConnection conn = cloudConnectionRepository.findByIdAndOrganizationId(connId, orgId).orElseThrow();
+        when(executionRepository.save(any())).thenAnswer(inv -> {
+            InfrastructureActionExecution saved = inv.getArgument(0);
+            if (saved.getExecutionStatus() == InfrastructureActionExecutionStatus.RUNNING) {
+                // Connection becomes ERROR between claim and dispatch authorization
+                conn.setStatus("ERROR");
+            }
+            return saved;
+        });
+
+        ProcessingOutcome msgOutcome = worker.processExecutionMessage(
+                ActionExecutionJobMessage.of(execId, orgId, connId), "worker-pre-deny-2");
+        assertEquals(ProcessingOutcome.REJECTED_POLICY_OR_DISABLED, msgOutcome);
+        assertEquals(InfrastructureActionExecutionStatus.FAILED, exec2.getExecutionStatus());
+        verify(spyExecutor, org.mockito.Mockito.never()).execute(any());
+    }
+
+    @Test
+    void dispatchPendingOutboxBatch_isolatesPerItemFailureAndProcessesRemainingCandidates() {
+        ActionExecutionDispatchService dispatchService =
+                new ActionExecutionDispatchService(executionRepository, rabbitTemplate, objectMapper);
+        InfrastructureActionExecution badCandidate = queuedExecutionWithValidSnapshot();
+        badCandidate.setId(UUID.randomUUID());
+        InfrastructureActionExecution goodCandidate = queuedExecutionWithValidSnapshot();
+        goodCandidate.setId(UUID.randomUUID());
+
+        when(executionRepository.findRecoverableOutboxExecutions(any(), any(), any(), any()))
+                .thenReturn(List.of(badCandidate, goodCandidate));
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(badCandidate.getId(), orgId, connId))
+                .thenThrow(new RuntimeException("Simulated transient DB lock timeout"));
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(goodCandidate.getId(), orgId, connId))
+                .thenReturn(Optional.of(goodCandidate));
+        when(executionRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(rabbitTemplate.isConfirmListener()).thenReturn(true);
+        when(rabbitTemplate.isReturnListener()).thenReturn(true);
+        doAnswer(inv -> {
+            CorrelationData cd = inv.getArgument(4);
+            cd.getFuture().complete(new CorrelationData.Confirm(true, null));
+            return null;
+        }).when(rabbitTemplate).convertAndSend(
+                any(String.class), any(String.class), any(String.class),
+                any(MessagePostProcessor.class), any(CorrelationData.class));
+
+        int published = dispatchService.dispatchPendingOutboxBatch(10);
+        assertEquals(1, published);
+        assertEquals("PUBLISHED", goodCandidate.getDispatchStatus());
+        assertEquals(1, goodCandidate.getDispatchAttemptCount());
+    }
+
+    @Test
+    void recoverExpiredLeases_isolatesFailingEarlyCandidateAndRecoversLaterCandidatesWithinAndAcrossBatches() {
+        // 1. Within-batch isolation: failing early candidate does not prevent later pre/post-dispatch recovery
+        InfrastructureActionExecution failingEarly = queuedExecutionWithValidSnapshot();
+        UUID failingId = UUID.randomUUID();
+        failingEarly.setId(failingId);
+        failingEarly.setExecutionStatus(InfrastructureActionExecutionStatus.RUNNING);
+        failingEarly.setLeaseExpiresAt(now.minusMinutes(10));
+
+        InfrastructureActionExecution laterPreDispatch = queuedExecutionWithValidSnapshot();
+        UUID laterPreId = UUID.randomUUID();
+        laterPreDispatch.setId(laterPreId);
+        laterPreDispatch.setExecutionStatus(InfrastructureActionExecutionStatus.RUNNING);
+        laterPreDispatch.setLeaseExpiresAt(now.minusMinutes(5));
+        laterPreDispatch.setExecutorDispatchedAt(null);
+
+        InfrastructureActionExecution laterPostDispatch = queuedExecutionWithValidSnapshot();
+        UUID laterPostId = UUID.randomUUID();
+        laterPostDispatch.setId(laterPostId);
+        laterPostDispatch.setExecutionStatus(InfrastructureActionExecutionStatus.RUNNING);
+        laterPostDispatch.setLeaseExpiresAt(now.minusMinutes(4));
+        OffsetDateTime dispatchedAt = now.minusMinutes(6);
+        laterPostDispatch.setExecutorDispatchedAt(dispatchedAt);
+
+        when(executionRepository.findByExecutionStatusAndLeaseExpiresAtLessThanEqualOrderByLeaseExpiresAtAscIdAsc(
+                eq(InfrastructureActionExecutionStatus.RUNNING), any(), any()))
+                .thenReturn(List.of(failingEarly, laterPreDispatch, laterPostDispatch));
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(failingId, orgId, connId))
+                .thenThrow(new RuntimeException("Simulated persistent lock/DB failure"));
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(laterPreId, orgId, connId))
+                .thenReturn(Optional.of(laterPreDispatch));
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(laterPostId, orgId, connId))
+                .thenReturn(Optional.of(laterPostDispatch));
+        when(executionRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        ActionExecutionWorkerService workerService = buildWorkerService(List.of(), txManager);
+        int recovered = workerService.recoverExpiredLeases(now);
+        assertEquals(2, recovered);
+        assertEquals(InfrastructureActionExecutionStatus.RUNNING, failingEarly.getExecutionStatus());
+        assertEquals(InfrastructureActionExecutionStatus.FAILED, laterPreDispatch.getExecutionStatus());
+        assertEquals(InfrastructureActionExecutionStatus.UNKNOWN, laterPostDispatch.getExecutionStatus());
+        assertEquals(dispatchedAt, laterPostDispatch.getExecutorDispatchedAt());
+
+        // 2. Across-batch anti-starvation: 100 failing early candidates in batch 1 do not starve batch 2
+        java.util.List<InfrastructureActionExecution> fullFailingBatch = new java.util.ArrayList<>();
+        for (int i = 0; i < ActionExecutionWorkerService.LEASE_RECOVERY_BATCH_SIZE; i++) {
+            InfrastructureActionExecution bad = queuedExecutionWithValidSnapshot();
+            UUID badId = UUID.randomUUID();
+            bad.setId(badId);
+            bad.setExecutionStatus(InfrastructureActionExecutionStatus.RUNNING);
+            bad.setLeaseExpiresAt(now.minusMinutes(200 - i));
+            fullFailingBatch.add(bad);
+            when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(badId, orgId, connId))
+                    .thenThrow(new RuntimeException("Simulated poison row " + i));
+        }
+
+        InfrastructureActionExecution batch2Pre = queuedExecutionWithValidSnapshot();
+        UUID batch2PreId = UUID.randomUUID();
+        batch2Pre.setId(batch2PreId);
+        batch2Pre.setExecutionStatus(InfrastructureActionExecutionStatus.RUNNING);
+        batch2Pre.setLeaseExpiresAt(now.minusMinutes(2));
+        batch2Pre.setExecutorDispatchedAt(null);
+
+        InfrastructureActionExecution batch2Post = queuedExecutionWithValidSnapshot();
+        UUID batch2PostId = UUID.randomUUID();
+        batch2Post.setId(batch2PostId);
+        batch2Post.setExecutionStatus(InfrastructureActionExecutionStatus.RUNNING);
+        batch2Post.setLeaseExpiresAt(now.minusMinutes(1));
+        OffsetDateTime batch2DispatchedAt = now.minusMinutes(3);
+        batch2Post.setExecutorDispatchedAt(batch2DispatchedAt);
+
+        when(executionRepository.findByExecutionStatusAndLeaseExpiresAtLessThanEqualOrderByLeaseExpiresAtAscIdAsc(
+                eq(InfrastructureActionExecutionStatus.RUNNING), any(), any()))
+                .thenReturn(fullFailingBatch);
+        InfrastructureActionExecution lastInBatch1 = fullFailingBatch.get(fullFailingBatch.size() - 1);
+        when(executionRepository.findExpiredLeasesAfterCursor(
+                eq(InfrastructureActionExecutionStatus.RUNNING),
+                any(),
+                eq(lastInBatch1.getLeaseExpiresAt()),
+                eq(lastInBatch1.getId()),
+                any()))
+                .thenReturn(List.of(batch2Pre, batch2Post));
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(batch2PreId, orgId, connId))
+                .thenReturn(Optional.of(batch2Pre));
+        when(executionRepository.findByIdAndOrganizationIdAndCloudConnectionIdForUpdate(batch2PostId, orgId, connId))
+                .thenReturn(Optional.of(batch2Post));
+
+        int batchRecovered = workerService.recoverExpiredLeases(now);
+        assertEquals(2, batchRecovered);
+        assertEquals(InfrastructureActionExecutionStatus.FAILED, batch2Pre.getExecutionStatus());
+        assertEquals(InfrastructureActionExecutionStatus.UNKNOWN, batch2Post.getExecutionStatus());
+        assertEquals(batch2DispatchedAt, batch2Post.getExecutorDispatchedAt());
     }
 }

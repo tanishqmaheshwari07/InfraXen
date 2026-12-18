@@ -157,7 +157,9 @@ class ActionExecutionAuditAndRecoveryTest {
                 eq("QUEUED"),
                 eq("RUNNING"),
                 org.mockito.ArgumentMatchers.argThat(json ->
-                        json.contains("\"actorType\":\"SYSTEM_WORKER\"") && json.contains("\"secret\":\"[REDACTED]\"")
+                        json.contains("\"actorType\":\"SYSTEM_WORKER\"")
+                                && json.contains("\"secret\":\"[REDACTED]\"")
+                                && !json.contains("executionSupported")
                 ),
                 any()
         );
